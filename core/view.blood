@@ -1,0 +1,7 @@
+namespace player
+pub struct State { pub n: u64 = 0 }
+@derive(Copy, Eq) pub enum Msg { Add }
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 1.0)), font: ui.Font.sized(13.0, 16) })
+    v.col("root", ui.Box { h: .Fill, style: root }) { mut v => v.text("t", "Geist Mono 0123 -> != ${s.n}", v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xff2020, 1.0)), font: ui.Font.sized(20.0, 16) })) }
+}

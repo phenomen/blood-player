@@ -1,0 +1,94 @@
+// Threads and locks shared by the audio, HTTP and dialog code.
+#ifndef BP_PLAT_H
+#define BP_PLAT_H
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef _WIN32
+#include <windows.h>
+typedef SRWLOCK bp_mutex;
+typedef CONDITION_VARIABLE bp_cond;
+#define BP_MUTEX_INIT SRWLOCK_INIT
+#define BP_COND_INIT CONDITION_VARIABLE_INIT
+static inline void bp_lock(bp_mutex *m) { AcquireSRWLockExclusive(m); }
+static inline void bp_unlock(bp_mutex *m) { ReleaseSRWLockExclusive(m); }
+static inline void bp_wait(bp_cond *c, bp_mutex *m, uint32_t ms) { (void)SleepConditionVariableSRW(c, m, ms, 0); }
+static inline void bp_wake_all(bp_cond *c) { WakeAllConditionVariable(c); }
+#else
+#include <pthread.h>
+#include <time.h>
+typedef pthread_mutex_t bp_mutex;
+typedef pthread_cond_t bp_cond;
+#define BP_MUTEX_INIT PTHREAD_MUTEX_INITIALIZER
+#define BP_COND_INIT PTHREAD_COND_INITIALIZER
+static inline void bp_lock(bp_mutex *m) { pthread_mutex_lock(m); }
+static inline void bp_unlock(bp_mutex *m) { pthread_mutex_unlock(m); }
+static inline void bp_wait(bp_cond *c, bp_mutex *m, uint32_t ms) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += ms / 1000u;
+    ts.tv_nsec += (long)(ms % 1000u) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+    pthread_cond_timedwait(c, m, &ts);
+}
+static inline void bp_wake_all(bp_cond *c) { pthread_cond_broadcast(c); }
+#endif
+
+typedef void (*bp_thread_fn)(void *arg);
+// Starts a detached thread. Returns false when the system refuses.
+bool bp_thread(bp_thread_fn fn, void *arg);
+
+// A growable byte buffer. `failed` is sticky, so callers check once at the end.
+typedef struct { uint8_t *data; size_t len, cap; bool failed; } bp_buf;
+void bp_buf_add(bp_buf *b, const void *p, size_t n);
+void bp_buf_free(bp_buf *b);
+char *bp_strndup(const void *p, size_t n);
+
+// Gives the app loop a turn. Callable from any thread.
+void bp_wake(void);
+
+// ---- one HTTP exchange, implemented per platform ----
+typedef struct {
+    const char *method, *url;
+    const char *headers;        // "Name: value\n" lines, may be empty
+    const uint8_t *body;
+    size_t body_len;
+    int64_t range_from;         // sent as "Range: bytes=N-" when > 0
+    void *ctx;
+    // Called once when the headers are in. total is the whole resource, -1 when unknown.
+    bool (*on_head)(void *ctx, int status, int64_t total, bool ranges, const char *location);
+    bool (*on_data)(void *ctx, const uint8_t *p, size_t n);  // false stops the transfer
+    bool (*cancelled)(void *ctx);
+} bp_http_req;
+// Redirects are not followed, so credentials never reach a host the user did not name.
+// Returns false with a short reason in err when no complete response arrived.
+bool bp_http_run(const bp_http_req *r, char *err, size_t err_cap);
+
+// ---- a file streamed over HTTP with random access ----
+typedef struct bp_stream bp_stream;
+// Reads give up while *interrupt is set.
+bp_stream *bp_stream_open(const char *url, const char *headers, atomic_bool *interrupt);
+void bp_stream_close(bp_stream *s);
+// Blocks until bytes arrive. Returns 0 at the end, on failure or when interrupted.
+size_t bp_stream_read(bp_stream *s, void *out, size_t n);
+bool bp_stream_seek(bp_stream *s, int64_t off, int whence);
+bool bp_stream_failed(bp_stream *s, char *err, size_t cap);
+
+// ---- a child process writing PCM to a pipe ----
+typedef struct bp_child bp_child;
+bp_child *bp_ffmpeg_open(const char *path, uint32_t rate, double start_s);
+size_t bp_child_read(bp_child *c, void *out, size_t n);
+void bp_child_close(bp_child *c);
+bool bp_ffmpeg_present(void);
+
+// ---- files picked in a dialog land in the ui drop queue, so both take one path ----
+void ui_drop_push_uris(const char *uris, size_t len, double x, double y);
+void ui_drop_begin(double x, double y);
+void ui_drop_push_path(const char *path, size_t len);
+void ui_drop_commit(void);
+#define BP_DIALOG_X(pane) (-1.0 - (double)(pane))            // negative x names a pane instead of a point
+void bp_dialog_finish(bool failed);
+void bp_dialog_run(bool folder, uint32_t pane);              // on its own thread, blocks until closed
+#endif
