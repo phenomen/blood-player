@@ -1,0 +1,88 @@
+namespace player.jellyfin
+
+test "typed addresses turn into bases to try" {
+    assert bases("  ") == []
+    assert bases("https://demo.jellyfin.org/unstable/") == ["https://demo.jellyfin.org/unstable"]
+    assert bases("https://a.b/web/index.html#!/home") == ["https://a.b"]
+    assert bases("https://a.b/web/#/home") == ["https://a.b"]
+    assert bases("192.168.1.5:8096") == ["https://192.168.1.5:8096", "http://192.168.1.5:8096"]
+}
+
+fn sent(s: player.State) -> (u64, str, str, str) {
+    let i = s.cmds.len()
+    while i > 0 {
+        i -= 1
+        if s.cmds[i] is .Http { id, url, headers, body, .. } { return (id, url.clone(), headers.clone(), body.clone()) }
+    }
+    (0, "", "", "")
+}
+
+test "signing in saves a token, never the password, and lists albums" {
+    let s = player.State.new()
+    player.update(mut s, .Browse { pane: 0 })
+    assert s.panes[0].panel == .Login
+    player.update(mut s, .Url { pane: 0, text: "jelly.test" })
+    player.update(mut s, .User { pane: 0, text: "demo" })
+    player.update(mut s, .Pass { pane: 0, text: "s3cret" })
+    player.update(mut s, .Connect { pane: 0 })
+    let a = sent(s)
+    assert a.1 == "https://jelly.test/System/Info/Public"
+    // HTTPS fails, so plain HTTP is tried, which redirects.
+    s.on_http(a.0, 0, "refused")
+    let b = sent(s)
+    assert b.1 == "http://jelly.test/System/Info/Public"
+    s.on_http(b.0, 301, "https://media.jelly.test/base/System/Info/Public")
+    let c = sent(s)
+    assert c.1 == "https://media.jelly.test/base/System/Info/Public"
+    s.on_http(c.0, 200, "{\"ServerName\":\"Den\",\"Version\":\"10.10\"}")
+    let d = sent(s)
+    assert d.1 == "https://media.jelly.test/base/Users/AuthenticateByName"
+    assert d.3 == "{\"Username\":\"demo\",\"Pw\":\"s3cret\"}"
+    s.on_http(d.0, 200, "{\"User\":{\"Id\":\"u1\",\"Name\":\"demo\"},\"ServerId\":\"s1\",\"AccessToken\":\"tok\"}")
+    assert s.servers.len() == 1 && s.servers[0].name == "Den"
+    assert s.panes[0].pass == ""
+    assert !s.to_saved().contains("s3cret")
+    let e = sent(s)
+    assert e.2.contains("Token=\"tok\"")
+    s.on_http(e.0, 200, "{\"Items\":[{\"Id\":\"a1\",\"Name\":\"Nemesis\",\"Type\":\"MusicAlbum\",\"AlbumArtist\":null,\"ProductionYear\":2024},{\"Id\":\"p1\",\"Name\":\"Mix\",\"Type\":\"Playlist\"}]}")
+    assert s.panes[0].albums.len() == 3 && s.panes[0].albums[2].kind == .List
+    player.update(mut s, .Filter { pane: 0, text: "NEM" })
+    assert s.panes[0].shown.len() == 1
+    player.update(mut s, .Enter)
+    let f = sent(s)
+    assert f.1.contains("parentId=a1")
+    s.on_http(f.0, 200, "{\"Items\":[{\"Id\":\"t1\",\"Name\":\"One\",\"Artists\":[\"X\",\"Y\"],\"RunTimeTicks\":1830508539,\"Type\":\"Audio\"}]}")
+    assert s.panes[0].tracks[0].title == "One" && s.panes[0].tracks[0].artist == "X, Y" && s.panes[0].tracks[0].dur_ms == 183050
+    assert s.panes[0].panel == .Tracks
+    let ok = false
+    for c in s.cmds {
+        if c is .Play { src, headers, .. } {
+            ok = src.starts_with("https://media.jelly.test/base/Audio/t1/universal?") && !src.contains("tok") && headers.contains("Token=\"tok\"")
+        }
+    }
+    assert ok
+}
+
+test "a wrong password says so and keeps the form" {
+    let s = player.State.new()
+    player.update(mut s, .Browse { pane: 1 })
+    player.update(mut s, .Url { pane: 1, text: "http://h" })
+    player.update(mut s, .User { pane: 1, text: "u" })
+    player.update(mut s, .Connect { pane: 1 })
+    s.on_http(sent(s).0, 200, "{\"ServerName\":\"Den\",\"Version\":\"10\"}")
+    s.on_http(sent(s).0, 401, "")
+    assert s.panes[1].error == "Wrong user name or password."
+    assert s.panes[1].panel == .Login && !s.panes[1].busy
+}
+
+test "answers after leaving the panel are ignored" {
+    let s = player.State.new()
+    player.update(mut s, .Browse { pane: 0 })
+    player.update(mut s, .Url { pane: 0, text: "http://h" })
+    player.update(mut s, .User { pane: 0, text: "u" })
+    player.update(mut s, .Connect { pane: 0 })
+    let id = sent(s).0
+    player.update(mut s, .Back { pane: 0 })
+    s.on_http(id, 200, "{\"ServerName\":\"Den\",\"Version\":\"10\"}")
+    assert s.calls.is_empty() && s.panes[0].panel == .Tracks
+}

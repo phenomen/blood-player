@@ -1,0 +1,66 @@
+/// What survives a restart. Web files do not: a browser forgets them with the page.
+namespace player
+
+@derive(std.Json)
+pub struct SavedTrack {
+    pub src: str
+    pub title: str = ""
+    pub artist: str = ""
+    pub dur_ms: u64 = 0
+    pub known: bool = false
+}
+
+@derive(std.Json)
+pub struct Saved {
+    pub version: u64 = 1
+    pub device: str = ""
+    pub volume: f64 = 0.8
+    pub wave: bool = false
+    pub shuffle: bool = false
+    pub servers: Vec<Server> = []
+    pub a: Vec<SavedTrack> = []
+    pub b: Vec<SavedTrack> = []
+}
+
+fn State.saved_pane(s: State, p: u64) -> Vec<SavedTrack> {
+    let out: Vec<SavedTrack> = []
+    for t in s.panes[p].tracks {
+        if t.src.starts_with("web:") { continue }
+        out.push(SavedTrack { src: t.src.clone(), title: t.title.clone(), artist: t.artist.clone(), dur_ms: t.dur_ms, known: t.known })
+    }
+    out
+}
+
+pub fn State.to_saved(s: State) -> str {
+    let servers: Vec<Server> = []
+    for v in s.servers {
+        servers.push(Server { key: v.key.clone(), name: v.name.clone(), url: v.url.clone(), user: v.user.clone(), user_id: v.user_id.clone(), token: v.token.clone() })
+    }
+    std.json.encode(Saved {
+        device: s.device.clone(), volume: s.volume.to_f64(), wave: s.viz.kind == .Wave, shuffle: s.shuffle, servers
+        a: s.saved_pane(0), b: s.saved_pane(1)
+    })
+}
+
+/// Restores settings and both playlists. Returns false when the text is not a settings file.
+pub fn State.restore(mut s: State, text: str) -> bool {
+    let v = std.json.decode<Saved>(text) catch { std.json.Bad { .. } => return false }
+    s.device = v.device.clone()
+    s.volume = std.f32.clamp(v.volume.to_f32(), 0.0, 1.0)
+    s.viz.kind = if v.wave { .Wave } else { .Bars }
+    s.shuffle = v.shuffle
+    s.servers = std.mem.take(mut v.servers)
+    let a = std.mem.take(mut v.a)
+    let b = std.mem.take(mut v.b)
+    s.fill(0, a)
+    s.fill(1, b)
+    s.probe_more()
+    true
+}
+fn State.fill(mut s: State, p: u64, move list: Vec<SavedTrack>) {
+    for t in move list {
+        if !t.known { s.untagged.push(s.next_id) }
+        s.panes[p].tracks.push(Track { id: s.next_id, src: t.src, title: t.title, artist: t.artist, dur_ms: t.dur_ms, known: t.known })
+        s.next_id += 1
+    }
+}

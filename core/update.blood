@@ -1,0 +1,823 @@
+namespace player
+
+pub enum Msg {
+    /// The same as `then`, by mouse. The button gives the keyboard back afterwards.
+    Tap { then: Vec<Msg> }
+    Toggle
+    Play
+    Stop
+    Skip { by: i64 }
+    Shuffle
+    Viz
+    Scrub { ratio: f32 }
+    ScrubEnd
+    ScrubCancel
+    Nudge { ms: i64 }
+    Volume { ratio: f32 }
+    Louder { by: f32 }
+    Press { pane: u64, y: f32, clicks: u32, x_abs: f32, y_abs: f32 }
+    DragTo { x: f32, y: f32 }
+    DragEnd
+    DragCancel
+    Wheel { pane: u64, dy: f32 }
+    ScrollTo { pane: u64, ratio: f32 }
+    Focus { pane: u64 }
+    Step { by: i64 }
+    Reorder { by: i64 }
+    Enter
+    Remove
+    SendOver
+    Files { pane: u64 }
+    Folder { pane: u64 }
+    Clear { pane: u64 }
+    Browse { pane: u64 }
+    Back { pane: u64 }
+    Escape
+    AddServer { pane: u64 }
+    PickServer { pane: u64, ix: u64 }
+    Forget { ix: u64 }
+    Url { pane: u64, text: str }
+    User { pane: u64, text: str }
+    Pass { pane: u64, text: str }
+    Connect { pane: u64 }
+    Filter { pane: u64, text: str }
+    Sized { w: f32, h: f32 }
+    /// The three answers to the ffmpeg offer.
+    Install
+    CopyCommand
+    Later
+}
+
+fn shift(x: u64, by: i64, len: u64) -> u64 {
+    if len == 0 { return NONE }
+    let last = len.to_i64() - 1
+    // With nothing selected, start from just outside the list.
+    let from = if x != NONE { x.to_i64() } else if by < 0 { last + 1 } else { -1 }
+    std.num.clamp(from + by, 0, last).to_u64()
+}
+
+fn login_field(row: str, name: str) -> ui.Id { ui.Id.root().child("app").child("login").child(row).child(name) }
+
+/// `update` for a host's event loop: also moves keyboard focus.
+pub fn handle(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
+    update(mut s, move m)
+    if std.mem.replace(mut s.focus_on, .None) is .Some(id) { c.focus(id) }
+}
+
+/// The only place the user's actions change anything.
+pub fn update(mut s: State, move m: Msg) {
+    match move m {
+        .Tap { then } => { for x in move then { update(mut s, x) }; if s.focus_on is .None { s.focus_on = .Some(ui.Id.none()) } }
+        .Toggle => s.toggle()
+        // Like the key on a deck: starts, resumes, or takes the track from the top.
+        .Play => if s.play.gen != 0 && !s.play.paused { s.play_id(s.play.track) } else { s.toggle() }
+        .Stop => { let id = s.play.track; s.stop(); s.last = id }
+        .Skip { by } => s.skip(by)
+        .Shuffle => { s.shuffle = !s.shuffle; s.play.next = 0; s.save() }
+        .Viz => { s.viz.kind = if s.viz.kind == .Bars { .Wave } else { .Bars }; s.save() }
+        .Scrub { ratio } => {
+            if s.play.gen != 0 && s.play.dur_ms > 0 { s.play.scrub = .Some((s.play.dur_ms.to_f32() * std.f32.clamp(ratio, 0.0, 1.0)).to_u64()) }
+        }
+        .ScrubEnd => { if s.play.scrub is .Some(ms) { s.seek(ms) }; s.play.scrub = .None }
+        .ScrubCancel => s.play.scrub = .None
+        .Nudge { ms } => {
+            if s.play.gen != 0 && s.play.dur_ms > 0 { s.seek(std.num.clamp(s.play.pos_ms.to_i64() + ms, 0, s.play.dur_ms.to_i64()).to_u64()) }
+        }
+        .Volume { ratio } => s.set_volume(ratio)
+        .Louder { by } => s.set_volume(s.volume + by)
+        .Press { pane, y, clicks, x_abs, y_abs } => s.press(pane, y, clicks, x_abs, y_abs)
+        .DragTo { x, y } => {
+            if s.drag is .Some(d) {
+                let far = std.f32.max(x - d.x, d.x - x) + std.f32.max(y - d.y, d.y - y) > 6.0
+                s.drag = .Some(Drag { pane: d.pane, id: d.id, x: if d.live || far { x } else { d.x }, y: if d.live || far { y } else { d.y }, live: d.live || far })
+            }
+        }
+        .DragEnd => { s.scrolling = NONE; s.drop_row() }
+        .DragCancel => { s.scrolling = NONE; s.drag = .None }
+        .Wheel { pane, dy } => s.scroll_by(pane, dy)
+        .ScrollTo { pane, ratio } => { s.scrolling = pane; s.scroll_ratio(pane, ratio) }
+        .Focus { pane } => s.focus = pane
+        .Step { by } => s.step(by)
+        .Reorder { by } => s.reorder(by)
+        .Enter => s.enter()
+        .Remove => s.remove()
+        .SendOver => s.send_over()
+        .Files { pane } => { s.focus = pane; s.cmds.push(.Open { folder: false, pane }) }
+        .Folder { pane } => { s.focus = pane; s.cmds.push(.Open { folder: true, pane }) }
+        .Clear { pane } => s.clear(pane)
+        .Browse { pane } => {
+            s.focus = pane
+            s.panes[pane].panel = if s.servers.is_empty() { .Login } else { .Servers }
+            s.panes[pane].pick = 0
+            s.panes[pane].list_scroll = 0.0
+            s.panes[pane].error = ""
+            if s.servers.is_empty() { s.focus_on = .Some(login_field("r1", "url")) }
+        }
+        .Back { pane } => s.back(pane)
+        .Escape => { s.drag = .None; s.play.scrub = .None; s.back(s.focus) }
+        .AddServer { pane } => { s.panes[pane].panel = .Login; s.panes[pane].error = ""; s.focus_on = .Some(login_field("r1", "url")) }
+        .PickServer { pane, ix } => s.open_server(pane, ix)
+        .Forget { ix } => { if ix < s.servers.len() { s.forget(ix) } }
+        .Url { pane, text } => s.panes[pane].url = text
+        .User { pane, text } => s.panes[pane].user = text
+        .Pass { pane, text } => s.panes[pane].pass = text
+        .Connect { pane } => s.connect(pane)
+        .Filter { pane, text } => { s.panes[pane].filter = text; s.refilter(pane) }
+        .Sized { w, h } => { s.w = w; s.h = h }
+        .Install => { if s.helper.installer && !s.helper.busy { s.helper.busy = true; s.cmds.push(.Install) } }
+        .CopyCommand => { if !s.helper.command.is_empty() { s.helper.copied = true; s.cmds.push(.Copy { text: s.helper.command.clone() }) } }
+        .Later => { s.helper.open = false; s.helper.later = true }
+    }
+    s.sync_next()
+}
+
+fn State.save(mut s: State) {
+    if s.cmds.len() > 0 && s.cmds[s.cmds.len() - 1] is .Save { return }
+    s.cmds.push(.Save)
+}
+
+// ---------------------------------------------------------------- playback
+
+fn State.source(s: State, src: str) -> Option<(str, str)> {
+    if !src.starts_with("jf:") { return .Some((src.clone(), "")) }
+    let cut = src.find("/") catch { NotFound => return .None }
+    let ix = s.server_ix(src[3..cut])
+    if ix == NONE { return .None }
+    let u = player.jellyfin.stream_url(s.servers[ix], src[cut + 1..src.len()], s.device, s.web)
+    let h = if s.web { "" } else { player.jellyfin.auth(s.device, false, s.servers[ix].token) }
+    .Some((u, h))
+}
+
+pub fn State.play_id(mut s: State, id: u64) {
+    let .Some((p, i)) = s.find(id) else { return }
+    s.panes[p].tracks[i].failed = false
+    let .Some((src, headers)) = s.source(s.panes[p].tracks[i].src) else {
+        s.panes[p].tracks[i].failed = true
+        s.say("The server for this track was removed.")
+        return
+    }
+    s.arrive(id)
+    let gen = s.next_gen
+    s.next_gen += 1
+    s.last = 0
+    let dur_ms = s.panes[p].tracks[i].dur_ms
+    let vol = s.volume
+    s.play = Play { gen, track: id, at: i, pane: p, dur_ms, waiting: true, seek_seq: s.play.seek_seq, seek_done: s.play.seek_seq }
+    s.play.title = s.panes[p].tracks[i].title.clone()
+    s.play.artist = s.panes[p].tracks[i].artist.clone()
+    s.cmds.push(.Volume { v: vol.to_f64() })
+    s.cmds.push(.Pause { on: false })
+    s.cmds.push(.Play { src, headers, start_ms: 0, dur_ms, gen })
+}
+
+/// A track the user picked by hand: every track gets its turn again.
+fn State.choose(mut s: State, id: u64) {
+    for p in 0..2 { s.start_over(p) }
+    s.play_id(id)
+}
+fn State.start_over(mut s: State, p: u64) {
+    for i in 0..s.panes[p].tracks.len() { s.panes[p].tracks[i].played = false }
+}
+
+/// Notes that `id` takes over from the current track.
+fn State.arrive(mut s: State, id: u64) {
+    if s.play.gen != 0 && s.play.track != id {
+        s.trail.push(s.play.track)
+        if s.trail.len() > MAX_TRAIL { let _ = s.trail.remove(0) catch { NotFound => 0 } }
+    }
+    if s.find(id) is .Some((p, i)) { s.panes[p].tracks[i].played = true }
+}
+
+pub fn State.stop(mut s: State) {
+    s.play = Play { seek_seq: s.play.seek_seq, seek_done: s.play.seek_seq }
+    s.cmds.push(.Stop)
+}
+
+fn State.toggle(mut s: State) {
+    if s.play.gen != 0 {
+        s.play.paused = !s.play.paused
+        s.cmds.push(.Pause { on: s.play.paused })
+        return
+    }
+    if s.last != 0 && s.find(s.last) is .Some(_) { s.play_id(s.last); return }
+    // Nothing loaded: start the selected track, or the first one there is.
+    for k in 0..2 {
+        let p = (s.focus + k) % 2
+        let n = s.panes[p].tracks.len()
+        if n == 0 { continue }
+        let i = if s.panes[p].sel < n { s.panes[p].sel } else if s.shuffle { s.random(n) } else { 0 }
+        s.choose(s.panes[p].tracks[i].id)
+        return
+    }
+}
+
+/// A number below `n`, which is not 0.
+fn State.random(mut s: State, n: u64) -> u64 {
+    s.rng = (s.rng ^ s.now_ms).wrapping_add(11400714819323198485)
+    let a = (s.rng ^ s.rng >> 30).wrapping_mul(13787848793156543929)
+    let b = (a ^ a >> 27).wrapping_mul(10723151780598845931)
+    (b ^ b >> 31) % n
+}
+
+/// What plays after the current track: one that has not had its turn, or any once all have.
+/// The answer holds until the lists change, so a shuffled list does not reshuffle every frame.
+fn State.following(mut s: State) -> Option<u64> {
+    let p = s.play.pane
+    // Where the current track is, or just before the one that took its place.
+    let from = s.play.at + s.panes[p].tracks.len()
+    if s.find(s.play.track) is .Some((fp, fi)) { p = fp; from = fi + 1 }
+    let n = s.panes[p].tracks.len()
+    let fresh: Vec<u64> = []
+    let again: Vec<u64> = []
+    let same = false
+    for k in 0..n {
+        let i = (from + k) % n
+        if s.panes[p].tracks[i].failed { continue }
+        let id = s.panes[p].tracks[i].id
+        if id == s.play.track { same = true }
+        else if s.panes[p].tracks[i].played { again.push(id) }
+        else { fresh.push(id) }
+    }
+    // A list of one repeats itself.
+    if again.is_empty() && same { again.push(s.play.track) }
+    let list = if fresh.is_empty() { again } else { fresh }
+    if list.is_empty() { return .None }
+    if !s.shuffle { return .Some(list[0]) }
+    if s.play.next != 0 { for id in list { if id == s.play.next { return .Some(id) } } }
+    .Some(list[s.random(list.len())])
+}
+
+/// Before a track plays by itself: when it already had its turn, all did, so the list starts over.
+fn State.turn(mut s: State, id: u64) {
+    if s.find(id) is .Some((p, i)) { if s.panes[p].tracks[i].played { s.start_over(p) } }
+}
+
+/// The track Back goes to: the row above, or the one heard before when shuffling.
+fn State.previous(mut s: State) -> Option<u64> {
+    if s.shuffle {
+        while s.trail.len() > 0 {
+            let id = s.trail.remove(s.trail.len() - 1) catch { NotFound => return .None }
+            if id != s.play.track && s.find(id) is .Some((p, i)) { if !s.panes[p].tracks[i].failed { return .Some(id) } }
+        }
+        return .None
+    }
+    let p = s.play.pane
+    let i = s.play.at
+    if s.find(s.play.track) is .Some((fp, fi)) { p = fp; i = fi }
+    i = std.num.min(i, s.panes[p].tracks.len())
+    while i > 0 {
+        i -= 1
+        if !s.panes[p].tracks[i].failed { return .Some(s.panes[p].tracks[i].id) }
+    }
+    .None
+}
+
+fn State.skip(mut s: State, by: i64) {
+    if s.play.gen == 0 { return }
+    // Back returns to the start first, as every player does.
+    if by < 0 && s.play.pos_ms > 3000 { s.seek(0); return }
+    if by > 0 {
+        match s.following() {
+            .Some(id) => { s.turn(id); s.play_id(id) }
+            .None => s.stop()
+        }
+        return
+    }
+    let .Some(id) = s.previous() else { s.seek(0); return }
+    // The track being left was barely heard, so it keeps its turn. Going back leaves no trail.
+    let left = s.play.track
+    let trail = std.mem.take(mut s.trail)
+    s.play_id(id)
+    s.trail = trail
+    if s.play.track != left && s.find(left) is .Some((p, i)) { s.panes[p].tracks[i].played = false }
+}
+
+fn State.seek(mut s: State, ms: u64) {
+    if s.play.gen == 0 { return }
+    s.play.seek_seq += 1
+    s.play.seek_ms = ms
+    s.play.pos_ms = ms
+    s.cmds.push(.Seek { ms, gen: s.play.gen, seq: s.play.seek_seq })
+}
+
+fn State.set_volume(mut s: State, v: f32) {
+    s.volume = std.f32.round(std.f32.clamp(v, 0.0, 1.0) * 100.0) / 100.0
+    s.cmds.push(.Volume { v: s.volume.to_f64() })
+    s.save()
+}
+
+/// Keeps the engine's queued track equal to whatever follows the current one now.
+pub fn State.sync_next(mut s: State) {
+    if s.play.gen == 0 { return }
+    if s.find(s.play.track) is .Some((p, i)) { s.play.pane = p; s.play.at = i }
+    let want = s.following() ?? 0
+    if want == s.play.next { return }
+    s.play.next = want
+    let gen = s.next_gen
+    s.next_gen += 1
+    s.play.next_gen = gen
+    let src = ""
+    let headers = ""
+    let dur_ms: u64 = 0
+    if s.find(want) is .Some((p, i)) {
+        dur_ms = s.panes[p].tracks[i].dur_ms
+        match s.source(s.panes[p].tracks[i].src) {
+            .Some((a, b)) => { src = a; headers = b }
+            .None => s.panes[p].tracks[i].failed = true
+        }
+    }
+    s.cmds.push(.Next { src, headers, dur_ms, gen })
+}
+
+fn State.fail_track(mut s: State, id: u64) {
+    if s.find(id) is .Some((p, i)) { s.panes[p].tracks[i].failed = true }
+}
+
+/// A track could not play without ffmpeg.
+fn State.lacks_helper(mut s: State, id: u64) {
+    if !s.helper.waiting.contains(id) { s.helper.waiting.push(id) }
+    if !s.helper.later { s.helper.open = true }
+}
+
+/// ffmpeg is there now: the tracks that waited for it are good again, and the first plays if nothing else does.
+pub fn State.helper_ready(mut s: State) {
+    let list = std.mem.take(mut s.helper.waiting)
+    s.helper.open = false
+    s.helper.busy = false
+    let first: u64 = 0
+    for id in list {
+        if s.find(id) is .Some((p, i)) {
+            s.panes[p].tracks[i].failed = false
+            if first == 0 { first = id }
+        }
+    }
+    if s.play.gen == 0 && first != 0 { s.play_id(first) }
+    s.say("ffmpeg is ready.")
+    s.sync_next()
+}
+
+pub fn State.helper_failed(mut s: State) {
+    s.helper.busy = false
+    s.say("ffmpeg was not installed.")
+}
+
+/// What the engine reports each turn. Returns whether anything visible changed.
+pub fn State.on_audio(mut s: State, move a: Audio) -> bool {
+    if s.play.gen == 0 { return false }
+    let old_ms = s.play.pos_ms
+    let old_wait = s.play.waiting
+    if a.failed != 0 && a.failed != s.seen_err {
+        s.seen_err = a.failed
+        if a.failed == s.play.gen {
+            s.fail_track(s.play.track)
+            if a.lacks { s.lacks_helper(s.play.track) }
+            let name = s.play.title.clone()
+            let after = s.following()
+            match after {
+                .Some(id) => { s.turn(id); s.play_id(id) }
+                .None => s.stop()
+            }
+            s.say("$name: ${a.error}")
+            s.sync_next()
+            return true
+        }
+        if a.failed == s.play.next_gen {
+            s.fail_track(s.play.next)
+            if a.lacks { s.lacks_helper(s.play.next) }
+            s.play.next = 0
+            s.play.next_gen = 0
+            s.sync_next()
+            return true
+        }
+    }
+    if a.lost && s.notice.is_empty() { s.say("No audio output device.") }
+    let moved = false
+    if a.gen != 0 && a.gen == s.play.next_gen {
+        let id = s.play.next
+        s.turn(id)
+        s.arrive(id)
+        s.play.gen = a.gen
+        s.play.track = id
+        s.play.next = 0
+        s.play.next_gen = 0
+        s.play.scrub = .None
+        if s.find(s.play.track) is .Some((p, i)) {
+            s.play.title = s.panes[p].tracks[i].title.clone()
+            s.play.artist = s.panes[p].tracks[i].artist.clone()
+            s.play.dur_ms = s.panes[p].tracks[i].dur_ms
+        }
+        s.play.pos_ms = a.pos_ms
+        s.sync_next()
+        moved = true
+    }
+    s.play.waiting = a.waiting || a.gen != s.play.gen
+    s.play.seek_done = a.seek_done
+    if a.gen == s.play.gen && a.seek_done >= s.play.seek_seq { s.play.pos_ms = a.pos_ms }
+    if a.ended == s.play.gen && a.seek_done >= s.play.seek_seq { s.stop(); return true }
+    moved || s.play.waiting != old_wait || s.play.pos_ms / 100 != old_ms / 100
+}
+
+// ---------------------------------------------------------------- lists
+
+/// Appends tracks. When nothing is playing, starts the first of them, or any of them when shuffling.
+pub fn State.add(mut s: State, pane: u64, move tracks: Vec<Track>) {
+    if tracks.is_empty() { return }
+    let first = s.next_id
+    for t in move tracks {
+        let x = t
+        x.id = s.next_id
+        s.next_id += 1
+        if !x.known { s.untagged.push(x.id) }
+        s.panes[pane].tracks.push(x)
+    }
+    s.panes[pane].undo = []
+    s.panes[pane].panel = .Tracks
+    s.focus = pane
+    if s.play.gen == 0 { s.play_id(if s.shuffle { first + s.random(s.next_id - first) } else { first }) }
+    s.sync_next()
+    s.probe_more()
+    s.save()
+}
+
+/// Files the host found, in playing order. `names` may be empty; web files carry one each.
+pub fn State.add_files(mut s: State, pane: u64, paths: Vec<str>, names: Vec<str>) {
+    let out: Vec<Track> = []
+    for i in 0..paths.len() {
+        let name = if i < names.len() { names[i].clone() } else { paths[i].clone() }
+        out.push(Track { id: 0, src: paths[i].clone(), title: stem(name) })
+    }
+    s.add(pane, out)
+}
+
+fn State.remove(mut s: State) {
+    let p = s.focus
+    if s.panes[p].panel == .Servers {
+        let i = s.panes[p].pick
+        if i < s.servers.len() { s.forget(i) }
+        return
+    }
+    let i = s.panes[p].sel
+    if s.panes[p].panel != .Tracks || i >= s.panes[p].tracks.len() { return }
+    s.panes[p].undo = []
+    let _ = s.panes[p].tracks.remove(i) catch { NotFound => return }
+    let n = s.panes[p].tracks.len()
+    s.panes[p].sel = if n == 0 { NONE } else { std.num.min(i, n - 1) }
+    s.fix_scroll(p)
+    s.save()
+}
+
+fn State.clear(mut s: State, p: u64) {
+    s.focus = p
+    if s.panes[p].tracks.is_empty() {
+        let back = std.mem.take(mut s.panes[p].undo)
+        s.panes[p].tracks = back
+        for i in 0..s.panes[p].tracks.len() { if !s.panes[p].tracks[i].known { s.untagged.push(s.panes[p].tracks[i].id) } }
+        s.probe_more()
+    } else {
+        let all = std.mem.take(mut s.panes[p].tracks)
+        s.panes[p].undo = all
+    }
+    s.panes[p].sel = NONE
+    s.panes[p].scroll = 0.0
+    s.save()
+}
+
+fn State.send_over(mut s: State) {
+    let p = s.focus
+    let i = s.panes[p].sel
+    if s.panes[p].panel != .Tracks || i >= s.panes[p].tracks.len() { return }
+    s.move_track(p, i, 1 - p, s.panes[1 - p].tracks.len())
+    let n = s.panes[p].tracks.len()
+    s.panes[p].sel = if n == 0 { NONE } else { std.num.min(i, n - 1) }
+}
+
+fn State.move_track(mut s: State, from: u64, i: u64, to: u64, at: u64) {
+    let t = s.panes[from].tracks.remove(i) catch { NotFound => return }
+    let k = if from == to && at > i { at - 1 } else { at }
+    k = std.num.min(k, s.panes[to].tracks.len())
+    s.panes[to].tracks.insert(k, t) catch { NotFound => return }
+    s.panes[from].undo = []
+    s.panes[to].undo = []
+    s.panes[to].panel = .Tracks
+    s.panes[to].sel = k
+    s.fix_scroll(from)
+    s.reveal(to)
+    s.save()
+}
+
+fn State.reorder(mut s: State, by: i64) {
+    let p = s.focus
+    let i = s.panes[p].sel
+    let n = s.panes[p].tracks.len()
+    if s.panes[p].panel != .Tracks || i >= n { return }
+    let to = shift(i, by, n)
+    if to == i { return }
+    s.move_track(p, i, p, if to > i { to + 1 } else { to })
+}
+
+fn State.press(mut s: State, p: u64, y: f32, clicks: u32, x_abs: f32, y_abs: f32) {
+    s.focus = p
+    let top = if s.panes[p].panel == .Tracks { s.panes[p].scroll } else { s.panes[p].list_scroll }
+    let i = std.f32.floor((y + top) / ROW_H).to_u64()
+    match s.panes[p].panel {
+        .Tracks => {
+            if i >= s.panes[p].tracks.len() { s.panes[p].sel = NONE; return }
+            s.panes[p].sel = i
+            let id = s.panes[p].tracks[i].id
+            if clicks == 2 { s.choose(id); return }
+            s.drag = .Some(Drag { pane: p, id, x: x_abs, y: y_abs })
+        }
+        .Servers => { if i < s.servers.len() { s.panes[p].pick = i; s.open_server(p, i) } }
+        .Albums => { if i < s.panes[p].shown.len() { s.panes[p].pick = i; s.open_album(p) } }
+        .Login => {}
+    }
+}
+
+fn State.drop_row(mut s: State) {
+    let .Some(d) = std.mem.replace(mut s.drag, .None) else { return }
+    if !d.live { return }
+    let g = s.geo()
+    let .Some((p, i)) = s.find(d.id) else { return }
+    let tab = g.tab_at(d.x, d.y)
+    if tab != NONE {
+        if tab != p { s.move_track(p, i, tab, s.panes[tab].tracks.len()) }
+    } else if g.in_list(d.x, d.y) { s.move_track(p, i, p, s.row_gap(g, p, d.y)) }
+}
+
+/// The list that takes something dropped at a point: the one whose tab is there, else the open one.
+pub fn State.target(s: State, x: f32, y: f32) -> u64 {
+    let tab = s.geo().tab_at(x, y)
+    if tab == NONE { s.focus } else { tab }
+}
+
+/// The gap between rows nearest to a height in the window.
+pub fn State.row_gap(s: State, g: Geo, p: u64, y: f32) -> u64 {
+    let r = std.f32.floor((y - g.list_y + s.panes[p].scroll) / ROW_H + 0.5)
+    std.num.min(std.f32.max(r, 0.0).to_u64(), s.panes[p].tracks.len())
+}
+
+fn State.rows(s: State, p: u64) -> u64 {
+    match s.panes[p].panel {
+        .Tracks => s.panes[p].tracks.len()
+        .Servers => s.servers.len()
+        .Albums => s.panes[p].shown.len()
+        .Login => 0
+    }
+}
+pub fn State.max_scroll(s: State, p: u64) -> f32 {
+    std.f32.max(s.rows(p).to_f32() * ROW_H - s.geo().list_h(s.panes[p].panel), 0.0)
+}
+pub fn State.scroll_of(s: State, p: u64) -> f32 {
+    let v = if s.panes[p].panel == .Tracks { s.panes[p].scroll } else { s.panes[p].list_scroll }
+    std.f32.clamp(v, 0.0, s.max_scroll(p))
+}
+fn State.set_scroll(mut s: State, p: u64, v: f32) {
+    let y = std.f32.clamp(v, 0.0, s.max_scroll(p))
+    if s.panes[p].panel == .Tracks { s.panes[p].scroll = y } else { s.panes[p].list_scroll = y }
+}
+fn State.fix_scroll(mut s: State, p: u64) { s.set_scroll(p, s.scroll_of(p)) }
+fn State.scroll_by(mut s: State, p: u64, dy: f32) { s.set_scroll(p, s.scroll_of(p) + dy) }
+fn State.scroll_ratio(mut s: State, p: u64, r: f32) { s.set_scroll(p, r * s.max_scroll(p)) }
+
+/// Scrolls just enough to show the selected row.
+fn State.reveal(mut s: State, p: u64) {
+    let i = if s.panes[p].panel == .Tracks { s.panes[p].sel } else { s.panes[p].pick }
+    if i == NONE { return }
+    let y = i.to_f32() * ROW_H
+    let top = s.scroll_of(p)
+    let h = s.geo().list_h(s.panes[p].panel)
+    if y < top { s.set_scroll(p, y) } else if y + ROW_H > top + h { s.set_scroll(p, y + ROW_H - h) }
+}
+
+fn State.step(mut s: State, by: i64) {
+    let p = s.focus
+    let n = s.rows(p)
+    if n == 0 { return }
+    if s.panes[p].panel == .Tracks { s.panes[p].sel = shift(s.panes[p].sel, by, n) } else { s.panes[p].pick = shift(s.panes[p].pick, by, n) }
+    s.reveal(p)
+}
+
+fn State.enter(mut s: State) {
+    let p = s.focus
+    match s.panes[p].panel {
+        .Tracks => { if s.panes[p].sel < s.panes[p].tracks.len() { s.choose(s.panes[p].tracks[s.panes[p].sel].id) } }
+        .Servers => s.open_server(p, s.panes[p].pick)
+        .Albums => s.open_album(p)
+        .Login => s.connect(p)
+    }
+}
+
+// ---------------------------------------------------------------- servers
+
+fn State.forget(mut s: State, ix: u64) {
+    let _ = s.servers.remove(ix) catch { NotFound => return }
+    s.save()
+}
+
+fn State.back(mut s: State, p: u64) {
+    s.panes[p].panel = match s.panes[p].panel {
+        .Albums => Panel.Servers
+        .Login => if s.servers.is_empty() { Panel.Tracks } else { Panel.Servers }
+        _ => Panel.Tracks
+    }
+    s.panes[p].error = ""
+    s.panes[p].pass = ""
+    s.panes[p].busy = false
+    s.panes[p].list_scroll = 0.0
+    s.panes[p].pick = 0
+    s.calls.retain { c => !c.ask.is_for(p) }
+}
+fn Ask.is_for(a: Ask, p: u64) -> bool {
+    match a { .Find { pane } | .Login { pane } | .Albums { pane } | .Tracks { pane } => pane == p }
+}
+
+fn State.request(mut s: State, ask: Ask, method: str, move url: str, token: str, move body: str, server: str, name: str, tries: u64) {
+    let id = s.next_call
+    s.next_call += 1
+    let headers = player.jellyfin.auth(s.device, s.web, token)
+    if !body.is_empty() { headers.push("Content-Type: application/json\n") }
+    s.calls.push(Call { id, ask, url: url.clone(), server: server.clone(), name: name.clone(), tries })
+    s.cmds.push(.Http { id, method: method.clone(), url, headers, body })
+}
+
+fn State.connect(mut s: State, p: u64) {
+    if s.panes[p].busy { return }
+    let all = player.jellyfin.bases(s.panes[p].url)
+    if all.is_empty() { s.panes[p].error = "Enter the server's address."; return }
+    if s.panes[p].user.trim().is_empty() { s.panes[p].error = "Enter your user name."; return }
+    s.panes[p].busy = true
+    s.panes[p].error = ""
+    s.request(.Find { pane: p }, "GET", player.jellyfin.info_url(all[0]), "", "", all[0], "", 0)
+}
+
+fn State.open_server(mut s: State, p: u64, ix: u64) {
+    if ix >= s.servers.len() || s.panes[p].busy { return }
+    s.panes[p].server = s.servers[ix].key.clone()
+    s.panes[p].panel = .Albums
+    s.panes[p].albums = []
+    s.panes[p].shown = []
+    s.panes[p].filter = ""
+    s.panes[p].pick = 0
+    s.panes[p].list_scroll = 0.0
+    s.panes[p].error = ""
+    s.panes[p].busy = true
+    let url = player.jellyfin.albums_url(s.servers[ix])
+    let token = s.servers[ix].token.clone()
+    let key = s.servers[ix].key.clone()
+    s.request(.Albums { pane: p }, "GET", url, token, "", key, "", 0)
+}
+
+fn State.open_album(mut s: State, p: u64) {
+    if s.panes[p].pick >= s.panes[p].shown.len() || s.panes[p].busy { return }
+    let ix = s.server_ix(s.panes[p].server)
+    if ix == NONE { return }
+    let a = s.panes[p].shown[s.panes[p].pick]
+    let url = player.jellyfin.tracks_url(s.servers[ix], s.panes[p].albums[a])
+    let token = s.servers[ix].token.clone()
+    let key = s.servers[ix].key.clone()
+    s.panes[p].busy = true
+    s.panes[p].error = ""
+    s.request(.Tracks { pane: p }, "GET", url, token, "", key, "", 0)
+}
+
+fn State.refilter(mut s: State, p: u64) {
+    let words = std.text.lower(s.panes[p].filter).split(" ")
+    let out: Vec<u64> = []
+    for i in 0..s.panes[p].albums.len() {
+        let hay = std.text.lower("${s.panes[p].albums[i].by} ${s.panes[p].albums[i].name}")
+        let ok = true
+        for w in words { if !w.is_empty() && !hay.contains(w) { ok = false } }
+        if ok { out.push(i) }
+    }
+    s.panes[p].shown = out
+    s.panes[p].pick = 0
+    s.panes[p].list_scroll = 0.0
+}
+
+/// The answer to an `Http` command. `status` 0 means none came, and `body` says why.
+pub fn State.on_http(mut s: State, id: u64, status: u64, body: str) {
+    let k = NONE
+    for i in 0..s.calls.len() { if s.calls[i].id == id { k = i } }
+    if k == NONE { return }
+    let c = s.calls.remove(k) catch { NotFound => return }
+    match c.ask {
+        .Find { pane } => s.found(pane, c, status, body)
+        .Login { pane } => {
+            s.panes[pane].busy = false
+            if status == 401 { s.panes[pane].error = "Wrong user name or password."; return }
+            // Browsers hide an error answer that lacks cross-origin headers, which is how a refusal arrives.
+            if status == 0 && s.web { s.panes[pane].error = "The server refused. Check the user name and password."; return }
+            if status != 200 { s.panes[pane].error = trouble(status, body); return }
+            let v = player.jellyfin.read_login(body, c.server, c.name) catch { std.json.Bad { .. } => { s.panes[pane].error = "The server's answer made no sense."; return } }
+            let old = s.server_ix(v.key)
+            if old == NONE { s.servers.push(v); old = s.servers.len() - 1 } else { s.servers[old] = v }
+            s.panes[pane].pass = ""
+            s.save()
+            s.open_server(pane, old)
+        }
+        .Albums { pane } => {
+            s.panes[pane].busy = false
+            if status == 401 { s.expired(pane, c.server); return }
+            if status != 200 { s.panes[pane].error = trouble(status, body); return }
+            s.panes[pane].albums = player.jellyfin.read_albums(body) catch { std.json.Bad { .. } => { s.panes[pane].error = "The server's answer made no sense."; return } }
+            s.refilter(pane)
+        }
+        .Tracks { pane } => {
+            s.panes[pane].busy = false
+            if status == 401 { s.expired(pane, c.server); return }
+            if status != 200 { s.panes[pane].error = trouble(status, body); return }
+            let list = player.jellyfin.read_tracks(body, c.server) catch { std.json.Bad { .. } => { s.panes[pane].error = "The server's answer made no sense."; return } }
+            if list.is_empty() { s.panes[pane].error = "No audio in there."; return }
+            s.add(pane, list)
+        }
+    }
+}
+
+fn trouble(status: u64, body: str) -> str {
+    if status == 0 { if body.is_empty() { "No answer from the server." } else { body.clone() } } else { "The server answered HTTP $status." }
+}
+
+/// The token no longer works: ask for the password again with the rest filled in.
+fn State.expired(mut s: State, p: u64, key: str) {
+    let ix = s.server_ix(key)
+    if ix == NONE { return }
+    s.panes[p].url = s.servers[ix].url.clone()
+    s.panes[p].user = s.servers[ix].user.clone()
+    s.panes[p].panel = .Login
+    s.panes[p].error = "Signed out by the server. Enter the password again."
+}
+
+/// Step one of signing in: is this address a Jellyfin server?
+fn State.found(mut s: State, p: u64, c: Call, status: u64, body: str) {
+    if status >= 300 && status < 400 && c.tries < 4 {
+        if player.jellyfin.redirect_base(body) is .Some(b) {
+            s.request(.Find { pane: p }, "GET", player.jellyfin.info_url(b), "", "", b, "", c.tries + 1)
+            return
+        }
+    }
+    if status == 200 {
+        let name = player.jellyfin.read_info(body) catch { std.json.Bad { .. } => "" }
+        if !name.is_empty() {
+            let send = player.jellyfin.login_body(s.panes[p].user.trim(), s.panes[p].pass)
+            s.request(.Login { pane: p }, "POST", player.jellyfin.login_url(c.server), "", send, c.server, name, 0)
+            return
+        }
+    }
+    // No scheme was typed and HTTPS did not work: try plain HTTP, as home servers use.
+    let all = player.jellyfin.bases(s.panes[p].url)
+    if all.len() == 2 && c.server == all[0] {
+        s.request(.Find { pane: p }, "GET", player.jellyfin.info_url(all[1]), "", "", all[1], "", c.tries + 1)
+        return
+    }
+    s.panes[p].busy = false
+    s.panes[p].error = if status == 0 { "Cannot reach that address. ${trouble(0, body)}" } else { "No Jellyfin server at that address." }
+}
+
+// ---------------------------------------------------------------- tags
+
+/// Keeps some files being read until every track has its tags.
+pub fn State.probe_more(mut s: State) {
+    while s.untagged_at < s.untagged.len() && s.probes.len() < MAX_PROBES {
+        let id = s.untagged[s.untagged_at]
+        s.untagged_at += 1
+        let .Some((p, i)) = s.find(id) else { continue }
+        let src = s.panes[p].tracks[i].src.clone()
+        s.probes.push(Probe { id, src: src.clone(), win: player.tags.Windows.empty() })
+        s.cmds.push(.Read { id, src, off: 0, len: player.tags.FIRST })
+    }
+    if s.untagged_at > 0 && s.untagged_at == s.untagged.len() { s.untagged = []; s.untagged_at = 0 }
+}
+
+/// Bytes for a `Read` command. `size` is the whole file's, 0 when it cannot be read.
+pub fn State.on_read(mut s: State, id: u64, size: u64, off: u64, move data: Vec<u8>) {
+    let k = NONE
+    for i in 0..s.probes.len() { if s.probes[i].id == id { k = i } }
+    if k == NONE { return }
+    let got = data.len()
+    s.probes[k].win.size = size
+    s.probes[k].win.add(off, data)
+    s.probes[k].tries += 1
+    let ask: Option<player.tags.Need> = .None
+    let m = player.tags.Meta {}
+    if size > 0 && got > 0 {
+        m = player.tags.read(s.probes[k].win) catch { player.tags.Need { off: at, len } => { ask = .Some(player.tags.Need { off: at, len }); player.tags.Meta {} } }
+    }
+    if ask is .Some(n) && s.probes[k].tries < 48 {
+        s.cmds.push(.Read { id, src: s.probes[k].src.clone(), off: n.off, len: n.len })
+        return
+    }
+    let _ = s.probes.remove(k) catch { NotFound => return }
+    if s.find(id) is .Some((p, i)) {
+        s.panes[p].tracks[i].known = true
+        if !m.title.is_empty() { s.panes[p].tracks[i].title = m.title.clone() }
+        if !m.artist.is_empty() { s.panes[p].tracks[i].artist = m.artist.clone() }
+        if m.dur_ms > 0 { s.panes[p].tracks[i].dur_ms = m.dur_ms }
+        if id == s.play.track && s.play.gen != 0 {
+            s.play.title = s.panes[p].tracks[i].title.clone()
+            s.play.artist = s.panes[p].tracks[i].artist.clone()
+            s.play.dur_ms = s.panes[p].tracks[i].dur_ms
+        }
+    }
+    s.probe_more()
+    if s.probes.is_empty() { s.save() }
+}

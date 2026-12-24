@@ -72,6 +72,29 @@ uint64_t bp_dialog_failed(void) {
     return atomic_compare_exchange_strong(&g_dialog, &two, 0u);
 }
 
+// ---------------------------------------------------------------- getting ffmpeg
+
+static _Atomic uint32_t g_setup;                             // 0 idle, 1 it worked, 2 it did not, 3 running
+
+static void setup_run(void *arg) {
+    (void)arg;
+    atomic_store(&g_setup, bp_setup_install() ? 1u : 2u);
+    bp_wake();
+}
+void bp_setup_run(void) {
+    uint32_t idle = 0u;
+    if (!atomic_compare_exchange_strong(&g_setup, &idle, 3u)) return;
+    if (!bp_thread(setup_run, NULL)) atomic_store(&g_setup, 2u);
+}
+uint64_t bp_setup_done(void) {
+    uint32_t s = atomic_load(&g_setup);
+    if (s != 1u && s != 2u) return 0u;
+    atomic_store(&g_setup, 0u);
+    return s;
+}
+uint64_t bp_setup_can(void) { return bp_setup_can_run(); }
+uint64_t bp_ffmpeg_here(void) { return bp_ffmpeg_present(); }
+
 // ---------------------------------------------------------------- font
 
 const uint8_t bp_font[] = {

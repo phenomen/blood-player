@@ -1,0 +1,75 @@
+namespace player.tags
+
+fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+fn cat(mut a: Vec<u8>, move b: Vec<u8>) { a.append_move(b) }
+fn whole(move b: Vec<u8>) -> Meta fails { Need } {
+    let w = Windows.empty()
+    w.size = b.len()
+    w.add(0, b)
+    read(w)?
+}
+
+test "id3 text in three encodings, then a constant bitrate frame" {
+    let b = bytes("ID3")
+    cat(mut b, [3, 0, 0, 0, 0, 0, 48])
+    cat(mut b, bytes("TIT2"))
+    cat(mut b, [0, 0, 0, 5, 0, 0, 0, 'C', 'a', 'f', 0xE9])
+    cat(mut b, bytes("TPE1"))
+    cat(mut b, [0, 0, 0, 7, 0, 0, 1, 0xFF, 0xFE, 'H', 0, 'i', 0])
+    let pad = 10 + 48 - b.len()
+    for _ in 0..pad { b.push(0) }
+    // MPEG-1 layer III, 128 kbit/s, 44.1 kHz
+    cat(mut b, [0xFF, 0xFB, 0x90, 0x00])
+    for _ in 0..15996 { b.push(0) }
+    let m = whole(b)?
+    assert m.title == "Café" && m.artist == "Hi"
+    assert m.dur_ms == 1000
+}
+
+test "flac length and comments" {
+    let b = bytes("fLaC")
+    cat(mut b, [0, 0, 0, 34, 16, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0x0A, 0xC4, 0x42, 0xF0, 0, 1, 0x58, 0x88])
+    for _ in 0..16 { b.push(0) }
+    cat(mut b, [0x84, 0, 0, 36, 0, 0, 0, 0, 2, 0, 0, 0, 9, 0, 0, 0])
+    cat(mut b, bytes("TITLE=One"))
+    cat(mut b, [7, 0, 0, 0])
+    cat(mut b, bytes("artist=Two"))
+    let m = whole(b)?
+    assert m.dur_ms == 2000 && m.title == "One"
+}
+
+test "a parser that runs past its bytes asks for more" {
+    let w = Windows.empty()
+    w.size = 1000000
+    let b = bytes("ID3")
+    cat(mut b, [4, 0, 0, 0, 0x20, 0, 0])
+    cat(mut b, [0, 0])
+    w.add(0, b)
+    let asked: u64 = 0
+    let _ = read(w) catch { Need { off, .. } => { asked = off; Meta {} } }
+    assert asked == 10
+}
+
+test "junk and short files give empty tags" {
+    assert whole(bytes("not audio"))?.title == ""
+    assert whole(bytes("RIFF"))?.dur_ms == 0
+    assert whole(bytes("fLaC"))?.dur_ms == 0
+    assert whole(bytes("OggS\0\0"))?.dur_ms == 0
+}
+
+test "random bytes never trap" {
+    let heads = ["ID3", "fLaC", "OggS", "RIFF0000WAVE", "FORM0000AIFF", "0000ftypM4A ", ""]
+    let seed: u64 = 7
+    for k in 0..700 {
+        let b = bytes(heads[k % 7])
+        for _ in 0..300 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            b.push((if seed / 65536 % 4 == 0 { 0 } else { seed / 65536 % 256 }).to_u8())
+        }
+        let w = Windows.empty()
+        w.size = b.len()
+        w.add(0, b)
+        let m = read(w) catch { Need { .. } => Meta {} }
+        assert m.title.len() < 5000
+    }
+}

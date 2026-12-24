@@ -1,0 +1,155 @@
+/// Turns the newest samples into bar heights and a steady oscilloscope trace.
+namespace player.viz
+
+@derive(Copy, Eq)
+pub enum Kind { Bars, Wave }
+
+pub const SIZE: u64 = 4096
+/// Samples across the oscilloscope: about 21 ms at 48 kHz.
+pub const SPAN: u64 = 1024
+const LOW: f32 = 40.0
+const HIGH: f32 = 16000.0
+
+pub struct Analyzer {
+    pub kind: Kind = .Bars
+    pub bars: Vec<f32> = []
+    pub peaks: Vec<f32> = []
+    priv hold: Vec<f32> = []
+    /// `SPAN` samples from a rising zero crossing, so a steady tone stands still.
+    pub wave: Vec<f32> = []
+    /// Something is still moving.
+    pub live: bool = false
+    priv re: Vec<f32> = []
+    priv im: Vec<f32> = []
+    priv window: Vec<f32> = []
+    priv cos: Vec<f32> = []
+    priv sin: Vec<f32> = []
+}
+
+pub fn Analyzer.new() -> Analyzer {
+    let a = Analyzer {}
+    let n = SIZE.to_f32()
+    for i in 0..SIZE {
+        a.window.push(0.5 - 0.5 * std.f32.cos(std.f32.TAU * i.to_f32() / n))
+        a.re.push(0.0)
+        a.im.push(0.0)
+    }
+    for i in 0..SIZE / 2 {
+        let t = -std.f32.TAU * i.to_f32() / n
+        a.cos.push(std.f32.cos(t))
+        a.sin.push(std.f32.sin(t))
+    }
+    for _ in 0..SPAN { a.wave.push(0.0) }
+    a
+}
+
+/// `samples` holds `SIZE` mono samples, oldest first, or none when nothing sounds.
+pub fn Analyzer.feed(mut a: Analyzer, samples: [f32], rate: f32, dt: f32, count: u64) {
+    if a.bars.len() != count {
+        a.bars = []
+        a.peaks = []
+        a.hold = []
+        for _ in 0..count { a.bars.push(0.0); a.peaks.push(0.0); a.hold.push(0.0) }
+    }
+    let sound = samples.len() == SIZE && rate > 0.0
+    a.live = false
+    if a.kind == .Wave { a.trace(samples, sound, dt) }
+    if sound && a.kind == .Bars { a.transform(samples) }
+    // Bars keep falling while the trace shows, so switching never replays an old frame.
+    let top = std.f32.min(HIGH, rate * 0.45)
+    let per = rate / SIZE.to_f32()
+    for i in 0..count {
+        let level: f32 = 0.0
+        if sound && a.kind == .Bars {
+            let f0 = LOW * std.f32.pow(top / LOW, i.to_f32() / count.to_f32())
+            let f1 = LOW * std.f32.pow(top / LOW, (i.to_f32() + 1.0) / count.to_f32())
+            level = a.level(f0 / per, f1 / per, (f0 + f1) * 0.5)
+        }
+        let v = std.f32.max(level, a.bars[i] - dt * 1.6)
+        v = std.f32.max(v, 0.0)
+        a.bars[i] = v
+        if v >= a.peaks[i] { a.peaks[i] = v; a.hold[i] = 0.35 }
+        else if a.hold[i] > 0.0 { a.hold[i] = a.hold[i] - dt }
+        else { a.peaks[i] = std.f32.max(v, a.peaks[i] - dt * 0.7) }
+        if a.peaks[i] > 0.0 { a.live = true }
+    }
+}
+
+fn Analyzer.trace(mut a: Analyzer, samples: [f32], sound: bool, dt: f32) {
+    if !sound {
+        let keep = std.f32.exp(-dt * 12.0)
+        for i in 0..SPAN {
+            let v = a.wave[i] * keep
+            a.wave[i] = if v < 0.002 && v > -0.002 { 0.0 } else { v }
+            if a.wave[i] != 0.0 { a.live = true }
+        }
+        return
+    }
+    // The steepest upward crossing in the older part keeps the trace from sliding.
+    let from: u64 = SIZE - 2 * SPAN
+    let best: f32 = 0.0
+    let at = from
+    for i in from..SIZE - SPAN {
+        if samples[i - 1] <= 0.0 && samples[i] > 0.0 {
+            let rise = samples[std.num.min(i + 8, SIZE - 1)] - samples[i - 1]
+            if rise > best * 1.05 { best = rise; at = i }
+        }
+    }
+    for i in 0..SPAN { a.wave[i] = std.f32.clamp(samples[at + i], -1.0, 1.0) }
+    a.live = true
+}
+
+/// In-place radix-2 FFT of the windowed samples.
+fn Analyzer.transform(mut a: Analyzer, samples: [f32]) {
+    for i in 0..SIZE {
+        let j: u64 = 0
+        let x = i
+        for _ in 0..12 { j = j * 2 + x % 2; x = x / 2 }
+        a.re[j] = samples[i] * a.window[i]
+        a.im[j] = 0.0
+    }
+    let half: u64 = 1
+    while half < SIZE {
+        let step = SIZE / (half * 2)
+        let k: u64 = 0
+        while k < SIZE {
+            for j in 0..half {
+                let c = a.cos[j * step]
+                let s = a.sin[j * step]
+                let p = k + j
+                let q = p + half
+                let tr = a.re[q] * c - a.im[q] * s
+                let ti = a.re[q] * s + a.im[q] * c
+                a.re[q] = a.re[p] - tr
+                a.im[q] = a.im[p] - ti
+                a.re[p] = a.re[p] + tr
+                a.im[p] = a.im[p] + ti
+            }
+            k += half * 2
+        }
+        half *= 2
+    }
+}
+
+fn Analyzer.power(a: Analyzer, bin: u64) -> f32 {
+    let i = std.num.min(bin, SIZE / 2 - 1)
+    a.re[i] * a.re[i] + a.im[i] * a.im[i]
+}
+
+/// 0 to 1 for the loudest part of a band, in fractional bins.
+fn Analyzer.level(a: Analyzer, b0: f32, b1: f32, freq: f32) -> f32 {
+    let i0 = std.f32.floor(b0).to_u64()
+    let i1 = std.f32.floor(b1).to_u64()
+    let p: f32 = 0.0
+    if i1 <= i0 + 1 {
+        // Narrower than a bin: slide between neighbours so low bars do not step together.
+        let t = std.f32.clamp((b0 + b1) * 0.5 - i0.to_f32(), 0.0, 1.0)
+        p = a.power(i0) * (1.0 - t) + a.power(i0 + 1) * t
+    } else {
+        for i in i0..i1 { p = std.f32.max(p, a.power(i)) }
+    }
+    // A full-scale tone reads 0 dB. Music loses about 3 dB per octave, so tilt that back.
+    let full = SIZE.to_f32() * 0.25
+    let db = 10.0 * std.f32.log10(p / (full * full) + 0.000000000001) + 3.0 * std.f32.log2(freq / 1000.0)
+    std.f32.clamp((db + 66.0) / 60.0, 0.0, 1.0)
+}

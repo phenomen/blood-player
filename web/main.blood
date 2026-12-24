@@ -1,0 +1,241 @@
+/// The browser build: `player` behind a few exported calls, with no imports. JavaScript in `www/`
+/// owns the sound, the network, the files and the canvas, as `native/` does on the desktop.
+namespace web
+
+struct State {
+    model: player.State
+    surface: ui.web.Surface<player.Msg>
+}
+
+fn fresh() -> player.State {
+    let s = player.State.new()
+    s.web = true
+    s
+}
+fn on(mut s: player.State, move m: player.Msg, move c: ui.Cmds<player.Msg>) -> ui.Cmds<player.Msg> {
+    player.handle(mut s, move m, mut c)
+    c
+}
+fn text(b: [u8]) -> str { std.text.from_utf8_slice(b) catch { std.Malformed { .. } => "" } }
+
+// What the page tells the player. Each returns whether a frame is needed.
+
+@derive(std.Json)
+struct Picked { pane: u64, paths: Vec<str>, names: Vec<str> }
+
+/// kind 0: settings. 1: picked files. 2: a notice. 3: this device's id.
+@export("player_text")
+pub fn player_text(handle: u64, kind: u32, data: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let t = text(data)
+    if kind == 0 {
+        if !s.model.restore(t) { return false }
+    } else if kind == 1 {
+        let v = std.json.decode<Picked>(t) catch { std.json.Bad { .. } => return false }
+        if v.paths.is_empty() { s.model.say("No audio files in there.") } else { s.model.add_files(if v.pane == 1 { 1 } else if v.pane == 0 { 0 } else { s.model.focus }, v.paths, v.names) }
+    } else if kind == 2 { s.model.say(t) }
+    else { s.model.device = t }
+    s.surface.invalidate()
+    true
+}
+
+@export("player_http")
+pub fn player_http(handle: u64, id: u64, status: u32, data: [u8]) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.on_http(id, status.to_u64(), text(data))
+    s.surface.invalidate()
+}
+
+@export("player_read")
+pub fn player_read(handle: u64, id: u64, size: u64, off: u64, data: [u8]) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.on_read(id, size, off, data.to_vec())
+    s.surface.invalidate()
+}
+
+/// Sound state each frame: numbers as `player.Audio` has them, then the newest samples, or none.
+@export("player_audio")
+pub fn player_audio(handle: u64, now_ms: u64, gen: u64, pos_ms: u64, waiting: bool, seek_done: u64, ended: u64, failed: u64, rate: f32, samples: [f32]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let dt = std.f32.clamp((now_ms - std.num.min(s.model.now_ms, now_ms)).to_f32() / 1000.0, 0.0, 0.1)
+    s.model.now_ms = now_ms
+    let changed = s.model.on_audio(player.Audio { gen, pos_ms, waiting, seek_done, ended, failed, error: "this browser cannot play it" })
+    if !s.model.notice.is_empty() && now_ms > s.model.notice_until { s.model.notice = ""; changed = true }
+    let bars = player.bar_count(s.model.w)
+    if s.model.animating() || s.model.viz.bars.len() != bars {
+        let live = s.model.play.gen != 0 && !s.model.play.paused && !s.model.play.waiting && samples.len() == player.viz.SIZE
+        if live { s.model.viz.feed(samples, rate, dt, bars) } else { s.model.viz.feed([], rate, dt, bars) }
+        changed = true
+    }
+    if changed { s.surface.invalidate() }
+    changed
+}
+
+/// Files held over the window; negative when they leave. Returns the list they would land in.
+@export("player_hover")
+pub fn player_hover(handle: u64, x: f32, y: f32) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.hover_x = x
+    s.model.hover_y = y
+    s.surface.invalidate()
+    s.model.target(x, y).to_u32()
+}
+
+@derive(std.Json)
+struct Cmds { cmds: Vec<player.Cmd> }
+
+/// What the player wants done, as JSON. Settings go out through here too, as kind 1.
+/// Returns the length; the text is written, and the commands forgotten, only when it fits.
+@export("player_take")
+pub fn player_take(handle: u64, kind: u32, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if kind == 0 && s.model.cmds.is_empty() { return 0 }
+    let list = if kind == 0 { std.mem.take(mut s.model.cmds) } else { [] }
+    let v = Cmds { cmds: list }
+    let t = if kind == 0 { std.json.encode(v) } else { s.model.to_saved() }
+    if t.len() > out.len() {
+        if kind == 0 { s.model.cmds = std.mem.take(mut v.cmds) }
+        return t.len().to_u32()
+    }
+    for i in 0..t.len() { out[i] = t.byte(i) }
+    t.len().to_u32()
+}
+
+// The toolkit's own surface calls.
+
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
+    std.hot.box_new<State>(State {
+        model: fresh()
+        surface: ui.web.Surface.open<player.Msg>(width, height, reduced)
+    })
+}
+
+@export("close_surface")
+pub fn close_surface(handle: u64) -> bool {
+    std.hot.try_box_drop<State>(handle)
+}
+
+@export("step_surface")
+pub fn step_surface(
+    handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32],
+) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if kind == ui.engine.EV_RESIZE { player.update(mut s.model, .Sized { w: a.to_f32() / 16.0, h: b.to_f32() / 16.0 }) }
+    let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, player.draw, on)
+    ui.web.write_header(h, mut header)
+}
+
+@export("edit_surface")
+pub fn edit_surface(
+    handle: u64, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8],
+) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.surface.edit_with(mut s.model, id, time_ns, basis, command, anchor, caret, data, player.draw, on)
+}
+
+// Reborrow `out` as `out[0u64..len]` so its scope ends before `defer` restores `s`
+// (all `Surface.copy_*` planes hold plain `Copy` values, never views into `s`).
+@export("read_surface_text")
+pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_text(mut out[0u64..len])
+}
+
+@export("read_surface_quads")
+pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_quads(mut out[0u64..len])
+}
+
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_tris(mut out[0u64..len])
+}
+
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_icons(mut out[0u64..len])
+}
+
+@export("read_surface_runs")
+pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_runs(mut out[0u64..len])
+}
+
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(handle: u64, mut out: [ui.engine.GlyphInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_glyphs(mut out[0u64..len])
+}
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_strokes(mut out[0u64..len])
+}
+
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_images(mut out[0u64..len])
+}
+
+@export("read_surface_clips")
+pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_clips(mut out[0u64..len])
+}
+
+@export("read_surface_controls")
+pub fn read_surface_controls(handle: u64, mut out: [ui.engine.A11yNode]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_controls(mut out[0u64..len])
+}
+
+@export("read_surface_names")
+pub fn read_surface_names(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_names(mut out[0u64..len])
+}
+
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_surfaces(mut out[0u64..len])
+}

@@ -192,6 +192,8 @@ export async function openWindow(bytes, width, height, reduced) {
   }
 
   return {
+    // blood-player addition: the raw module, for calls beyond the surface's own.
+    raw: { e, handle, alloc, guard },
     get dead() { return dead },
     edit(now, id, command, anchor, caret, data = '', basis = undefined) {
       const payload = encoder.encode(data)

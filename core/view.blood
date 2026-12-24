@@ -1,7 +1,609 @@
+/// The one window: display, transport, two playlists as tabs. Black and red, square corners, one font.
 namespace player
-pub struct State { pub n: u64 = 0 }
-@derive(Copy, Eq) pub enum Msg { Add }
+
+pub const FACE: u8 = 16
+const CELL: f32 = 0.6
+const PAD: f32 = 8.0
+const PT: f32 = 11.0
+
+const BLACK: u32 = 0x000000
+const RED: u32 = 0xFF2020
+const WHITE: u32 = 0xFFFFFF
+const MUTED_RED: u32 = 0xA53838
+const MUTED_WHITE: u32 = 0xB6B6B6
+
+fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+fn mono(pt: f32) -> ui.Font { ui.Font.sized(pt, FACE) }
+fn fixed(pt: f32) -> ui.Sizing { ui.Sizing.Fixed { pt } }
+
+/// Every glyph is `CELL` ems wide, so text can be cut to a width without measuring it.
+fn cells(w: f32, pt: f32) -> u64 { std.f32.max(std.f32.floor(w / (pt * CELL)), 0.0).to_u64() }
+
+/// `s` in at most `n` columns, with an ellipsis when it is cut.
+pub fn fit(s: str, n: u64) -> str {
+    if std.text.str_width(s) <= n { return s.clone() }
+    if n < 2 { return "" }
+    let used: u64 = 0
+    let end: u64 = 0
+    for c in s.chars() {
+        let w = std.text.char_width(c)
+        if used + w > n - 1 { break }
+        used += w
+        end += std.text.from_scalar(c).len()
+    }
+    let out = s[0..end].trim().clone()
+    out.push("…")
+    out
+}
+
+/// How many bars fit a width; the host sizes the analyzer with this.
+pub fn bar_count(w: f32) -> u64 { std.num.max(std.f32.floor((Geo.of(w, 0.0).viz_w - PAD * 2.0 + 1.0) / 4.0).to_u64(), 1) }
+
+fn quad(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, color: u32) {
+    if w > 0.0 && h > 0.0 {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h }, fill: rgb(color) })
+    }
+}
+fn write(mut v: ui.View<Msg>, s: str, x: f32, y: f32, w: f32, h: f32, pt: f32, color: u32, align: ui.TextAlign) {
+    if !s.is_empty() && w > 0.0 {
+        let line = pt * 1.3
+        let _ = v.paint_text(s, ui.PaintText { at: ui.Rect { x, y: y + (h - line) * 0.5, w, h: line }, color: rgb(color), font: ui.Font.aligned(pt, FACE, align) })
+    }
+}
+
+fn word_w(label: str) -> f32 { label.len().to_f32() * PT * CELL + 12.0 }
+
+/// A word that acts. Enter and Space work when it holds keyboard focus, ahead of the window's keys.
+fn word(mut v: ui.View<Msg>, key: str, label: str, color: u32, msg: Msg) {
+    let style = v.style(ui.Style {
+        pad: ui.Insets { left: 6.0, top: 3.0, right: 0.0, bottom: 0.0 }
+        bg: .Some(rgb(BLACK)), hover_bg: .Some(rgb(MUTED_RED)), pressed_bg: .Some(rgb(WHITE))
+        color: .Some(rgb(color)), hover_color: .Some(rgb(WHITE)), pressed_color: .Some(rgb(BLACK))
+        font: mono(PT)
+    })
+    v.button_box(key, label, fixed(word_w(label)), fixed(FOOT_H - 2.0), style, Msg.Tap { then: [msg.clone()] })
+    v.on_key(.Enter, ui.Mods {}, msg.clone())
+    v.on_key(.Space, ui.Mods {}, msg.clone())
+}
+
+/// A frame that shows only on the control that holds the keyboard.
+fn frame(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { border_w: 1.0, border: .Some(ui.Color.clear()), pressed_border: .Some(rgb(RED)) })
+}
+
+fn label(mut v: ui.View<Msg>, key: str, s: str, w: ui.Sizing, h: f32, color: u32) {
+    let style = v.style(ui.Style { color: .Some(rgb(color)), font: mono(PT) })
+    v.text_box(key, s, w, fixed(h), style)
+}
+
 pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let root = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 1.0)), font: ui.Font.sized(13.0, 16) })
-    v.col("root", ui.Box { h: .Fill, style: root }) { mut v => v.text("t", "Geist Mono 0123 -> != ${s.n}", v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xff2020, 1.0)), font: ui.Font.sized(20.0, 16) })) }
+    let vp = v.vp()
+    let g = s.geo_in(vp.w, vp.h)
+    let root = v.style(ui.Style { bg: .Some(rgb(BLACK)), color: .Some(rgb(WHITE)), font: mono(PT) })
+    v.col("app", ui.Box { w: fixed(vp.w), h: fixed(vp.h), style: root }) { mut v =>
+        if g.show_h > 0.0 {
+            v.row("display", ui.Box { h: fixed(g.show_h) }) { mut v =>
+                visualizer(s, mut v, g)
+                now(s, mut v, g)
+            }
+            seek_bar(s, mut v, g)
+        }
+        if g.tab_y > 0.0 { transport(s, mut v, g) }
+        tabs(s, mut v, g)
+        pane(s, mut v, g, s.focus)
+        if s.helper.open { offer(s, mut v, g) }
+        foot(s, mut v, s.focus)
+    }
+    keys(s, mut v)
+}
+
+// ---------------------------------------------------------------- top
+
+/// The clock, with the visualizer filling the rest of the block. One click target.
+fn visualizer(s: State, mut v: ui.View<Msg>, g: Geo) {
+    let w = g.viz_w - PAD * 2.0
+    let y0: f32 = 32.0
+    let tall = g.show_h - y0 - 2.0
+    let style = frame(mut v)
+    v.stack("viz", ui.Box { w: fixed(g.viz_w), h: fixed(g.show_h), style }) { mut v =>
+        let on = s.play.gen != 0
+        let time = if on { clock(s.play.scrub ?? s.play.pos_ms) } else { "0:00" }
+        write(mut v, time, PAD, 4.0, w, 26.0, 22.0, if on && !s.play.paused { RED } else { MUTED_WHITE }, .Left)
+        match s.viz.kind {
+            .Bars => {
+                for i in 0..s.viz.bars.len() {
+                    let x = PAD + i.to_f32() * 4.0
+                    let h = std.f32.round(s.viz.bars[i] * tall)
+                    let p = std.f32.round(s.viz.peaks[i] * tall)
+                    if h < 1.0 { quad(mut v, x, y0 + tall - 1.0, 3.0, 1.0, MUTED_RED) } else { quad(mut v, x, y0 + tall - h, 3.0, h, RED) }
+                    if p > h + 1.0 { quad(mut v, x, y0 + tall - p, 3.0, 1.0, WHITE) }
+                }
+            }
+            .Wave => {
+                let n = player.viz.SPAN
+                let count = w.to_u64()
+                let amp = tall * 0.5 - 1.0
+                let mid = y0 + tall * 0.5
+                let color = if s.viz.live { RED } else { MUTED_RED }
+                let last = s.viz.wave[0]
+                for i in 0..count {
+                    let a = i * n / count
+                    let b = std.num.max((i + 1) * n / count, a + 1)
+                    // Start from the previous column's value so the trace never breaks.
+                    let lo = last
+                    let hi = last
+                    for k in a..b { lo = std.f32.min(lo, s.viz.wave[k]); hi = std.f32.max(hi, s.viz.wave[k]) }
+                    last = s.viz.wave[b - 1]
+                    quad(mut v, PAD + i.to_f32(), mid - hi * amp - 0.5, 1.0, std.f32.max((hi - lo) * amp, 0.0) + 1.0, color)
+                }
+            }
+        }
+    }
+    v.on_click(Msg.Tap { then: [Msg.Viz] })
+    v.on_key(.Enter, ui.Mods {}, .Viz)
+    v.on_key(.Space, ui.Mods {}, .Viz)
+    v.describe(0, if s.viz.kind == .Bars { "Spectrum. Click for waveform." } else { "Waveform. Click for spectrum." })
+}
+
+/// Title, artist and volume, right of the clock.
+fn now(s: State, mut v: ui.View<Msg>, g: Geo) {
+    let w = g.w - g.viz_w - PAD
+    let n = cells(w, PT)
+    let on = s.play.gen != 0
+    v.col("now", ui.Box { w: fixed(w), h: .Fill, pad: ui.Insets { left: 0.0, right: 0.0, top: 9.0, bottom: 0.0 } }) { mut v =>
+        if !s.notice.is_empty() {
+            let lines = wrap(s.notice, n)
+            label(mut v, "notice", fit(lines[0], n), fixed(w), 16.0, RED)
+            label(mut v, "notice2", if lines.len() > 1 { fit(lines[1], n) } else { "" }, fixed(w), 16.0, RED)
+        } else {
+            label(mut v, "title", if on { fit(s.play.title, n) } else { "Blood Player" }, fixed(w), 16.0, WHITE)
+            let second = if s.play.waiting && on && !s.play.paused && s.play.pos_ms == 0 { "Loading..." } else { fit(s.play.artist, n) }
+            label(mut v, "artist", second, fixed(w), 16.0, MUTED_WHITE)
+        }
+        v.space()
+        v.row("volume", ui.Box { w: fixed(w), h: fixed(18.0), align: .Center }) { mut v =>
+            label(mut v, "vol", "VOL", fixed(28.0), 16.0, MUTED_WHITE)
+            let room = std.f32.min(w - 28.0 - 26.0, 160.0)
+            let style = frame(mut v)
+            v.stack("level", ui.Box { w: fixed(room), h: fixed(18.0), style }) { mut v =>
+                let x = std.f32.round(room * s.volume)
+                quad(mut v, 0.0, 8.0, room, 2.0, MUTED_RED)
+                quad(mut v, 0.0, 8.0, x, 2.0, RED)
+                quad(mut v, std.f32.clamp(x - 1.0, 0.0, room - 3.0), 4.0, 3.0, 10.0, WHITE)
+            }
+            v.on_drag { e =>
+                match e.kind { .Start | .Move => .Some(Msg.Volume { ratio: e.ratio_x() }), _ => .None }
+            }
+            v.on_key(.Left, ui.Mods {}, Msg.Louder { by: -0.05 })
+            v.on_key(.Right, ui.Mods {}, Msg.Louder { by: 0.05 })
+            v.describe(0, "Volume ${std.f32.round(s.volume * 100.0).to_u64()}")
+            v.spacer("vgap", fixed(6.0), .Fill)
+            v.stack("percent", ui.Box { w: fixed(20.0), h: fixed(16.0) }) { mut v =>
+                write(mut v, "${std.f32.round(s.volume * 100.0).to_u64()}", 0.0, 0.0, 20.0, 16.0, PT, MUTED_WHITE, .Right)
+            }
+        }
+    }
+}
+
+fn seek_bar(s: State, mut v: ui.View<Msg>, g: Geo) {
+    let on = s.play.gen != 0 && s.play.dur_ms > 0
+    let style = frame(mut v)
+    v.stack("seek", ui.Box { h: fixed(SEEK_H), style }) { mut v =>
+        quad(mut v, 0.0, 5.0, g.w, 2.0, MUTED_RED)
+        if on {
+            let ms = s.play.scrub ?? s.play.pos_ms
+            let x = std.f32.round(std.f32.min(ms.to_f32() / s.play.dur_ms.to_f32(), 1.0) * g.w)
+            quad(mut v, 0.0, 5.0, x, 2.0, RED)
+            quad(mut v, std.f32.clamp(x - 1.0, 0.0, g.w - 3.0), 1.0, 3.0, 10.0, WHITE)
+        }
+    }
+    v.on_drag { e =>
+        match e.kind {
+            .Start | .Move => .Some(Msg.Scrub { ratio: e.ratio_x() })
+            .End => .Some(Msg.ScrubEnd)
+            .Cancel => .Some(Msg.ScrubCancel)
+        }
+    }
+    v.on_key(.Left, ui.Mods {}, Msg.Nudge { ms: -10000 })
+    v.on_key(.Right, ui.Mods {}, Msg.Nudge { ms: 10000 })
+    v.describe(0, "Position ${clock(s.play.pos_ms)} of ${clock(s.play.dur_ms)}")
+}
+
+@derive(Copy, Eq)
+enum Icon { Prev, Play, Pause, Stop, Next, Order, Shuffle }
+
+/// A square button with a mark built from whole pixels.
+fn icon(mut v: ui.View<Msg>, key: str, name: str, mark: Icon, color: u32, msg: Msg) {
+    let style = v.style(ui.Style {
+        bg: .Some(rgb(BLACK)), border_w: 1.0, border: .Some(rgb(MUTED_RED))
+        hover_border: .Some(rgb(MUTED_WHITE)), pressed_border: .Some(rgb(RED))
+    })
+    v.stack(key, ui.Box { w: fixed(28.0), h: fixed(20.0), style }) { mut v =>
+        let x: f32 = 10.0
+        let y: f32 = 6.0
+        match mark {
+            .Prev => { quad(mut v, x - 1.0, y, 2.0, 8.0, color); wedge(mut v, x + 2.0, y, true, color); wedge(mut v, x + 6.0, y, true, color) }
+            .Play => { for i in 0..8 { let k = std.num.min(i, 7 - i).to_f32(); quad(mut v, x + 1.0, y + i.to_f32(), k * 2.0 + 2.0, 1.0, color) } }
+            .Pause => { quad(mut v, x + 1.0, y, 2.0, 8.0, color); quad(mut v, x + 5.0, y, 2.0, 8.0, color) }
+            .Stop => quad(mut v, x, y, 8.0, 8.0, color)
+            .Next => { wedge(mut v, x - 2.0, y, false, color); wedge(mut v, x + 2.0, y, false, color); quad(mut v, x + 7.0, y, 2.0, 8.0, color) }
+            // Two arrows, side by side or crossing.
+            .Order => { arrow(mut v, x - 1.0, y, color); arrow(mut v, x - 1.0, y + 5.0, color); quad(mut v, x + 2.0, y + 1.0, 4.0, 1.0, color); quad(mut v, x + 2.0, y + 6.0, 4.0, 1.0, color) }
+            .Shuffle => {
+                arrow(mut v, x - 1.0, y, color)
+                arrow(mut v, x - 1.0, y + 5.0, color)
+                for i in 0..4 { let k = i.to_f32(); quad(mut v, x + 2.0 + k, y + 2.0 + k, 1.0, 1.0, color); quad(mut v, x + 2.0 + k, y + 5.0 - k, 1.0, 1.0, color) }
+            }
+        }
+    }
+    v.on_click(Msg.Tap { then: [msg.clone()] })
+    v.on_key(.Enter, ui.Mods {}, msg.clone())
+    v.on_key(.Space, ui.Mods {}, msg.clone())
+    v.describe(0, name)
+}
+/// Both ends of a 10 by 3 arrow pointing right. The mark draws what joins them.
+fn arrow(mut v: ui.View<Msg>, x: f32, y: f32, color: u32) {
+    quad(mut v, x, y + 1.0, 3.0, 1.0, color)
+    quad(mut v, x + 7.0, y + 1.0, 3.0, 1.0, color)
+    quad(mut v, x + 8.0, y, 1.0, 3.0, color)
+}
+/// A 4 by 8 triangle pointing left or right.
+fn wedge(mut v: ui.View<Msg>, x: f32, y: f32, left: bool, color: u32) {
+    for i in 0..4 {
+        let k = i.to_f32()
+        if left { quad(mut v, x + k, y + 3.0 - k, 1.0, 2.0 + k * 2.0, color) } else { quad(mut v, x + k, y + k, 1.0, 8.0 - k * 2.0, color) }
+    }
+}
+
+fn transport(s: State, mut v: ui.View<Msg>, g: Geo) {
+    let on = s.play.gen != 0
+    v.row("bar", ui.Box { h: fixed(BAR_H), align: .Center, gap: 2.0, pad: ui.Insets { left: PAD, right: PAD, top: 0.0, bottom: 0.0 } }) { mut v =>
+        let ink = if on { WHITE } else { MUTED_WHITE }
+        icon(mut v, "prev", "Previous", .Prev, ink, Msg.Skip { by: -1 })
+        icon(mut v, "play", "Play", .Play, if on && s.play.paused { WHITE } else { RED }, .Play)
+        icon(mut v, "pause", "Pause", .Pause, if on && s.play.paused { RED } else { ink }, .Toggle)
+        icon(mut v, "stop", "Stop", .Stop, ink, .Stop)
+        icon(mut v, "next", "Next", .Next, ink, Msg.Skip { by: 1 })
+        v.spacer("gap", fixed(6.0), .Fill)
+        icon(mut v, "shuffle", if s.shuffle { "Shuffle. Click to play in order." } else { "In order. Click to shuffle." }, if s.shuffle { .Shuffle } else { .Order }, if s.shuffle { RED } else { WHITE }, .Shuffle)
+        v.space()
+        label(mut v, "length", if on && s.play.dur_ms > 0 { clock(s.play.dur_ms) } else { "" }, .Hug, 16.0, MUTED_WHITE)
+    }
+}
+
+// ---------------------------------------------------------------- lists
+
+fn tabs(s: State, mut v: ui.View<Msg>, g: Geo) {
+    // A file from outside, or a row held over the tabs, lights the tab it would land in.
+    let into = if g.tab_at(s.hover_x, s.hover_y) != NONE { g.tab_at(s.hover_x, s.hover_y) }
+        else if s.drag is .Some(d) && d.live { g.tab_at(d.x, d.y) } else { NONE }
+    v.row("tabs", ui.Box { h: fixed(TAB_H), align: .Center }) { mut v =>
+        for p in 0..2 {
+            let here = s.focus == p
+            let playing = s.play.gen != 0 && s.play.pane == p
+            let style = v.style(ui.Style {
+                border_w: 1.0, border: .Some(if into == p { rgb(RED) } else { ui.Color.clear() })
+                hover_border: .Some(rgb(MUTED_WHITE)), pressed_border: .Some(rgb(RED))
+            })
+            v.stack_at("tab", p, ui.Box { w: fixed(TAB_W), h: fixed(TAB_H), style }) { mut v =>
+                quad(mut v, 0.0, 0.0, TAB_W, if here { 2.0 } else { 1.0 }, if here { RED } else { MUTED_RED })
+                write(mut v, if p == 0 { "A" } else { "B" }, PAD, 1.0, TAB_W, TAB_H - 1.0, PT, if here || playing { RED } else { MUTED_WHITE }, .Left)
+                let n = s.panes[p].tracks.len()
+                if n > 0 { write(mut v, if n < 10000 { "$n" } else { "${n / 1000}k" }, PAD + 11.0, 1.0, TAB_W, TAB_H - 1.0, PT, if here { WHITE } else { MUTED_WHITE }, .Left) }
+            }
+            v.on_click(Msg.Tap { then: [Msg.Focus { pane: p }] })
+            v.on_key(.Enter, ui.Mods {}, Msg.Focus { pane: p })
+            v.on_key(.Space, ui.Mods {}, Msg.Focus { pane: p })
+            v.describe(if here { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "List ${if p == 0 { "A" } else { "B" }}")
+        }
+        let rest = g.w - TAB_W * 2.0
+        v.stack("about", ui.Box { w: fixed(rest), h: fixed(TAB_H) }) { mut v =>
+            quad(mut v, 0.0, 0.0, rest, 1.0, MUTED_RED)
+            write(mut v, fit(about(s, s.focus), cells(rest - PAD * 2.0, PT)), PAD, 1.0, rest - PAD * 2.0, TAB_H - 1.0, PT, MUTED_WHITE, .Right)
+        }
+    }
+}
+
+/// What the open list holds, in a few words.
+fn about(s: State, p: u64) -> str {
+    match s.panes[p].panel {
+        .Tracks => {
+            let total: u64 = 0
+            for t in s.panes[p].tracks { total += t.dur_ms }
+            if total > 0 { clock(total) } else { "" }
+        }
+        .Servers => "SERVERS"
+        .Login => "ADD JELLYFIN SERVER"
+        .Albums => {
+            let ix = s.server_ix(s.panes[p].server)
+            if ix == NONE { "" } else { s.servers[ix].name.clone() }
+        }
+    }
+}
+
+fn pane(s: State, mut v: ui.View<Msg>, g: Geo, p: u64) {
+    let panel = s.panes[p].panel
+    if panel == .Login { login(s, mut v, g, p); return }
+    if panel == .Albums {
+        let field = field_style(mut v, if s.panes[p].filter.is_empty() { MUTED_WHITE } else { WHITE })
+        v.row("find", ui.Box { h: fixed(FILTER_H), pad: ui.Insets { left: PAD, right: PAD, top: 1.0, bottom: 1.0 } }) { mut v =>
+            v.field("filter", "Filter", s.panes[p].filter, ui.FieldSpec { h: fixed(22.0), font: .Some(mono(PT)), style: field }) { move text => Msg.Filter { pane: p, text } }
+        }
+    }
+    list(s, mut v, g, p)
+}
+
+/// ffmpeg is missing. Says so, and gives this system's way to get it.
+fn offer(s: State, mut v: ui.View<Msg>, g: Geo) {
+    let line = v.style(ui.Style { bg: .Some(rgb(MUTED_RED)) })
+    let room = g.w - PAD - 2.0
+    let bar = ui.Box { h: fixed(STRIP_ROW), align: .Center, pad: ui.Insets { left: PAD, right: 2.0, top: 0.0, bottom: 0.0 } }
+    v.rect("offer line", ui.Box { h: fixed(1.0), style: line })
+    if s.helper.busy {
+        v.row("offer", bar) { mut v => label(mut v, "why", "Installing ffmpeg...", fixed(room), 16.0, WHITE) }
+        return
+    }
+    let typed = !s.helper.command.is_empty() && !s.helper.installer
+    if typed {
+        v.row("offer why", ui.Box { h: fixed(STRIP_ROW - 1.0), align: .Center, pad: ui.Insets { left: PAD, right: 0.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+            label(mut v, "why", "Needs ffmpeg. To install it, run:", fixed(room), 16.0, MUTED_WHITE)
+        }
+    }
+    v.row("offer", bar) { mut v =>
+        let act = if s.helper.installer { "INSTALL" } else if !typed { "" } else if s.helper.copied { "COPIED" } else { "COPY" }
+        let text = if typed { s.helper.command.clone() } else if s.helper.installer { "This format needs ffmpeg" } else { "Install ffmpeg to play this" }
+        let taken = word_w("LATER") + (if act == "" { 0.0 } else { word_w(act) })
+        label(mut v, "how", fit(text, cells(room - taken, PT)), .Hug, 16.0, WHITE)
+        v.space()
+        if s.helper.installer { word(mut v, "install", act, RED, .Install) } else if typed { word(mut v, "copy", act, RED, .CopyCommand) }
+        word(mut v, "later", "LATER", MUTED_WHITE, .Later)
+    }
+}
+
+/// What can be done with the open list.
+fn foot(s: State, mut v: ui.View<Msg>, p: u64) {
+    let line = v.style(ui.Style { bg: .Some(rgb(MUTED_RED)) })
+    v.rect("line", ui.Box { h: fixed(1.0), style: line })
+    v.row("foot", ui.Box { h: fixed(FOOT_H - 1.0), align: .Center, pad: ui.Insets { left: 2.0, right: 2.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+        match s.panes[p].panel {
+            .Tracks => {
+                word(mut v, "file", "FILE", WHITE, Msg.Files { pane: p })
+                word(mut v, "folder", "FOLDER", WHITE, Msg.Folder { pane: p })
+                word(mut v, "server", "SERVER", WHITE, Msg.Browse { pane: p })
+                v.space()
+                if !s.panes[p].tracks.is_empty() { word(mut v, "clear", "CLEAR", MUTED_WHITE, Msg.Clear { pane: p }) }
+                else if !s.panes[p].undo.is_empty() { word(mut v, "clear", "UNDO", RED, Msg.Clear { pane: p }) }
+            }
+            .Servers => {
+                word(mut v, "add", "ADD", WHITE, Msg.AddServer { pane: p })
+                v.space()
+                word(mut v, "back", "BACK", MUTED_WHITE, Msg.Back { pane: p })
+            }
+            .Login => {
+                word(mut v, "connect", if s.panes[p].busy { "WAIT" } else { "CONNECT" }, RED, Msg.Connect { pane: p })
+                v.space()
+                word(mut v, "back", "BACK", MUTED_WHITE, Msg.Back { pane: p })
+            }
+            .Albums => {
+                v.space()
+                word(mut v, "back", "BACK", MUTED_WHITE, Msg.Back { pane: p })
+            }
+        }
+    }
+}
+
+fn list(s: State, mut v: ui.View<Msg>, g: Geo, p: u64) {
+    let panel = s.panes[p].panel
+    let w = g.w
+    let h = g.list_h(panel)
+    let top = s.scroll_of(p)
+    let count = s.rows(p)
+    let max = s.max_scroll(p)
+    let over = s.hover_x >= 0.0 && g.tab_at(s.hover_x, s.hover_y) == NONE
+    let clip = v.style(ui.Style { clip_children: true, bg: .Some(rgb(BLACK)) })
+    v.stack("list", ui.Box { w: fixed(w), h: fixed(h), style: clip }) { mut v =>
+        let first = std.f32.floor(top / ROW_H).to_u64()
+        let last = std.num.min(std.f32.ceil((top + h) / ROW_H).to_u64(), count)
+        let number_w = std.f32.ceil(("${count}".len().to_f32() + 1.0) * PT * CELL)
+        for i in first..last { row(s, mut v, p, i, i.to_f32() * ROW_H - top, w, number_w) }
+        if count == 0 { hint(s, mut v, p, w, h) }
+        else if !s.panes[p].error.is_empty() { quad(mut v, 0.0, h - ROW_H, w, ROW_H, BLACK); write(mut v, fit(s.panes[p].error, cells(w - PAD * 2.0, PT)), PAD, h - ROW_H, w - PAD * 2.0, ROW_H, PT, RED, .Left) }
+        if max > 0.0 {
+            let tall = std.f32.max(h * h / (h + max), 16.0)
+            quad(mut v, w - 4.0, (h - tall) * top / max, 4.0, tall, MUTED_RED)
+        }
+        if s.drag is .Some(d) && d.live && g.in_list(d.x, d.y) && panel == .Tracks {
+            let gap = s.row_gap(g, p, d.y).to_f32() * ROW_H - top
+            quad(mut v, 0.0, std.f32.clamp(gap - 1.0, 0.0, h - 2.0), w, 2.0, RED)
+        }
+        if over {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w, h }, fill: ui.Color.clear(), border_w: 1.0, border_color: rgb(RED) })
+        }
+    }
+    v.describe(0, match panel { .Tracks => "Tracks", .Servers => "Servers", _ => "Albums" })
+    v.on_input { move e =>
+        let bar = max > 0.0 && w - 10.0 < e.x
+        match e.kind {
+            .Down { clicks, .. } => {
+                if bar && s.drag is .None { .Send(Msg.ScrollTo { pane: p, ratio: e.y / h }) }
+                else if panel == .Servers && e.x > w - 56.0 && ((e.y + top) / ROW_H).to_u64() < count { .Send(Msg.Forget { ix: ((e.y + top) / ROW_H).to_u64() }) }
+                else { .Send(Msg.Press { pane: p, y: e.y, clicks: if clicks == 2 { 2 } else { 1 }, x_abs: e.rect.x + e.x, y_abs: e.rect.y + e.y }) }
+            }
+            .Move => {
+                if s.scrolling == p { .Send(Msg.ScrollTo { pane: p, ratio: e.y / h }) }
+                else if s.drag is .Some(_) { .Send(Msg.DragTo { x: e.rect.x + e.x, y: e.rect.y + e.y }) } else { .Pass }
+            }
+            .Up { .. } => .Send(Msg.DragEnd)
+            .Cancel => .Send(Msg.DragCancel)
+            .Wheel { dy, .. } => .Send(Msg.Wheel { pane: p, dy })
+            _ => .Pass
+        }
+    }
+}
+
+fn hint(s: State, mut v: ui.View<Msg>, p: u64, w: f32, h: f32) {
+    let text = ""
+    let color = MUTED_WHITE
+    if !s.panes[p].error.is_empty() { text = s.panes[p].error.clone(); color = RED }
+    else if s.panes[p].busy { text = "Loading..." }
+    else {
+        text = match s.panes[p].panel {
+            .Tracks => "Drop files or a folder here"
+            .Servers => "No servers saved"
+            _ => if s.panes[p].filter.is_empty() { "No music on this server" } else { "No match" }
+        }
+    }
+    let lines = wrap(text, cells(w - PAD * 2.0, PT))
+    let y = (h - lines.len().to_f32() * 16.0) * 0.5
+    for i in 0..lines.len() { write(mut v, lines[i], PAD, y + i.to_f32() * 16.0, w - PAD * 2.0, 16.0, PT, color, .Center) }
+}
+
+fn row(s: State, mut v: ui.View<Msg>, p: u64, i: u64, y: f32, w: f32, number_w: f32) {
+    let inner = w - PAD * 2.0
+    let pane = s.panes[p].panel
+    let selected = if pane == .Tracks { s.panes[p].sel == i } else { s.panes[p].pick == i }
+    if selected { quad(mut v, 0.0, y, w, ROW_H, MUTED_RED) }
+    // Only white ink on the selected row. Keep playback visible even when selected.
+    let secondary = if selected { WHITE } else { MUTED_WHITE }
+    let signal = if selected { WHITE } else { RED }
+    match pane {
+        .Tracks => {
+            let t = s.panes[p].tracks[i]
+            let playing = s.play.gen != 0 && t.id == s.play.track
+            let failed = t.failed
+            let time = if failed { "ERROR" } else if t.dur_ms > 0 { clock(t.dur_ms) } else { "" }
+            let name = if t.artist.is_empty() { t.title.clone() } else { "${t.artist} - ${t.title}" }
+            // Number and duration have their own columns, even with a long title or fallback font.
+            let time_w = std.f32.ceil(std.num.max(time.len(), 4).to_f32() * PT * CELL)
+            let title_w = inner - number_w - time_w - PAD * 2.0
+            if playing { wedge(mut v, 2.0, y + 5.0, false, signal) }
+            write(mut v, "${i + 1}.", PAD, y, number_w, ROW_H, PT, if playing { signal } else { secondary }, .Right)
+            write(mut v, fit(name, cells(title_w, PT)), PAD + number_w + PAD, y, title_w, ROW_H, PT, if playing { signal } else if failed { secondary } else { WHITE }, .Left)
+            write(mut v, time, PAD, y, inner, ROW_H, PT, if playing || failed { signal } else { secondary }, .Right)
+        }
+        .Servers => {
+            let room = inner - word_w("FORGET")
+            let name = fit(s.servers[i].name, cells(room, PT))
+            let name_w = std.f32.ceil(std.text.str_width(name).to_f32() * PT * CELL)
+            let user_w = room - name_w - PAD
+            write(mut v, name, PAD, y, name_w, ROW_H, PT, WHITE, .Left)
+            write(mut v, fit(s.servers[i].user, cells(user_w, PT)), PAD + name_w + PAD, y, user_w, ROW_H, PT, secondary, .Left)
+            write(mut v, "FORGET", PAD, y, inner, ROW_H, PT, secondary, .Right)
+        }
+        _ => {
+            let a = s.panes[p].shown[i]
+            let kind = s.panes[p].albums[a].kind
+            let by = s.panes[p].albums[a].by
+            let name = if kind != .Album || by.is_empty() { s.panes[p].albums[a].name.clone() } else { "$by - ${s.panes[p].albums[a].name}" }
+            let right = if kind == .List { "LIST" } else if s.panes[p].albums[a].year > 0 { "${s.panes[p].albums[a].year}" } else { "" }
+            let room = inner - word_w("LIST")
+            write(mut v, fit(name, cells(room, PT)), PAD, y, room, ROW_H, PT, if kind == .All { signal } else { WHITE }, .Left)
+            write(mut v, right, PAD, y, inner, ROW_H, PT, secondary, .Right)
+        }
+    }
+}
+
+/// `ink` colours the text. An empty field shows its name, which has to look different from an answer.
+fn field_style(mut v: ui.View<Msg>, ink: u32) -> ui.StyleId {
+    v.style(ui.Style {
+        pad: ui.Insets { left: 6.0, right: 6.0, top: 3.0, bottom: 3.0 }
+        bg: .Some(rgb(BLACK)), border_w: 1.0, border: .Some(rgb(MUTED_RED))
+        hover_border: .Some(rgb(MUTED_WHITE)), pressed_border: .Some(rgb(RED))
+        color: .Some(rgb(ink)), caret_ink: .Some(rgb(RED)), font: mono(PT)
+        // Keep hidden password glyphs on black even during text selection.
+        selection_bg: .Some(rgb(if ink == BLACK { BLACK } else { MUTED_RED }))
+    })
+}
+
+/// `s` broken at spaces into lines of at most `n` columns.
+pub fn wrap(s: str, n: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    for word in s.split(" ") {
+        if !line.is_empty() && std.text.str_width(line) + 1 + std.text.str_width(word) > n { out.push(std.mem.take(mut line)) }
+        if !line.is_empty() { line.push(" ") }
+        line.push(word)
+    }
+    out.push(line)
+    out
+}
+
+fn login(s: State, mut v: ui.View<Msg>, g: Geo, p: u64) {
+    let left: f32 = 64.0
+    let w = std.f32.min(g.w - PAD * 2.0 - left, 320.0)
+    let clip = v.style(ui.Style { clip_children: true })
+    let h = g.list_h(.Login)
+    let gap: f32 = if h < LOGIN_H { 1.0 } else { 4.0 }
+    v.col("login", ui.Box { w: fixed(g.w), h: fixed(h), gap, style: clip, pad: ui.Insets { left: PAD, right: PAD, top: gap, bottom: 0.0 } }) { mut v =>
+        // The names stand beside the fields, so an empty field stays blank.
+        let blank = field_style(mut v, BLACK)
+        let full = field_style(mut v, WHITE)
+        let one = ui.Box { w: fixed(left + w), h: fixed(22.0), align: .Center }
+        v.row("r1", one) { mut v =>
+            label(mut v, "l1", "Address", fixed(left), 16.0, MUTED_WHITE)
+            v.field("url", "Jellyfin address", s.panes[p].url, ui.FieldSpec { w: fixed(w), h: fixed(22.0), font: .Some(mono(PT)), style: if s.panes[p].url.is_empty() { blank } else { full } }) { move text => Msg.Url { pane: p, text } }
+        }
+        v.row("r2", one) { mut v =>
+            label(mut v, "l2", "User", fixed(left), 16.0, MUTED_WHITE)
+            v.field("user", "User", s.panes[p].user, ui.FieldSpec { w: fixed(w), h: fixed(22.0), font: .Some(mono(PT)), style: if s.panes[p].user.is_empty() { blank } else { full } }) { move text => Msg.User { pane: p, text } }
+        }
+        v.row("r3", one) { mut v =>
+            label(mut v, "l3", "Password", fixed(left), 16.0, MUTED_WHITE)
+            v.stack("secret", ui.Box { w: fixed(w), h: fixed(22.0) }) { mut v =>
+                // The browser masks its own password input. Desktop draws a dot per cell.
+                v.field("pass", "Password", s.panes[p].pass, ui.FieldSpec { w: fixed(w), h: fixed(22.0), font: .Some(mono(PT)), style: blank }) { move text => Msg.Pass { pane: p, text } }
+                if !s.web {
+                    let n = std.num.min(std.text.str_width(s.panes[p].pass), cells(w - 12.0, PT))
+                    v.stack("dots", ui.Box { w: fixed(w), h: fixed(22.0) }) { mut v => for i in 0..n { quad(mut v, 6.0 + i.to_f32() * PT * CELL + 1.0, 9.0, 4.0, 4.0, WHITE) } }
+                }
+            }
+        }
+        if !s.panes[p].error.is_empty() {
+            let lines = wrap(s.panes[p].error, cells(g.w - PAD * 2.0, PT))
+            v.stack("error", ui.Box { h: fixed(lines.len().to_f32() * 16.0) }) { mut v =>
+                for i in 0..lines.len() { write(mut v, lines[i], 0.0, i.to_f32() * 16.0, g.w - PAD * 2.0, 16.0, PT, RED, .Left) }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- keys
+
+fn ch(c: u8) -> ui.KeyIn { ui.KeyIn.Char { ch: c.to_u32() } }
+
+fn keys(s: State, mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Up, none, Msg.Step { by: -1 })
+    v.key(.Down, none, Msg.Step { by: 1 })
+    v.key(.PageUp, none, Msg.Step { by: -10 })
+    v.key(.PageDown, none, Msg.Step { by: 10 })
+    v.key(.Enter, none, .Enter)
+    v.key(.Escape, none, .Escape)
+    v.key(ch('o'), ctrl, Msg.Files { pane: s.focus })
+    v.key(ch('o'), ui.Mods { cmd: true, shift: true }, Msg.Folder { pane: s.focus })
+    v.key(ch('O'), ui.Mods { cmd: true, shift: true }, Msg.Folder { pane: s.focus })
+    // The rest are plain keys that a text field needs for itself.
+    if s.panes[s.focus].panel is .Login | .Albums { return }
+    v.key(.Space, none, .Toggle)
+    v.key(.Delete, none, .Remove)
+    v.key(.Home, none, Msg.Step { by: -1000000000 })
+    v.key(.End, none, Msg.Step { by: 1000000000 })
+    v.key(.Left, none, Msg.Focus { pane: 0 })
+    v.key(.Right, none, Msg.Focus { pane: 1 })
+    v.key(.Up, ui.Mods { opt: true }, Msg.Reorder { by: -1 })
+    v.key(.Down, ui.Mods { opt: true }, Msg.Reorder { by: 1 })
+    v.key(.Left, ctrl, Msg.Nudge { ms: -10000 })
+    v.key(.Right, ctrl, Msg.Nudge { ms: 10000 })
+    v.key(ch('1'), none, Msg.Focus { pane: 0 })
+    v.key(ch('2'), none, Msg.Focus { pane: 1 })
+    v.key(ch('s'), none, .Stop)
+    v.key(ch('m'), none, .SendOver)
+    v.key(ch('v'), none, .Viz)
+    v.key(ch('r'), none, .Shuffle)
+    v.key(ch('n'), none, Msg.Skip { by: 1 })
+    v.key(ch('p'), none, Msg.Skip { by: -1 })
+    v.key(ch('-'), none, Msg.Louder { by: -0.05 })
+    v.key(ch('='), none, Msg.Louder { by: 0.05 })
+    v.key(ch('+'), ui.Mods { shift: true }, Msg.Louder { by: 0.05 })
 }

@@ -2,6 +2,7 @@
 #include "plat.h"
 #include <curl/curl.h>
 #include <dbus/dbus.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -12,6 +13,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -213,6 +215,60 @@ void bp_child_close(bp_child *c) {
     free(c);
 }
 
+// Installing needs root and differs per distribution, so the player only names the command.
+// ID comes first in os-release's order of trust, then the ancestors in ID_LIKE.
+static const char *command_for(const char *id) {
+    static const char *const known[][2] = {
+        { "arch", "sudo pacman -S ffmpeg" },
+        { "debian", "sudo apt install ffmpeg" },
+        { "ubuntu", "sudo apt install ffmpeg" },
+        { "fedora", "sudo dnf install ffmpeg-free" },
+        { "rhel", "sudo dnf install ffmpeg-free" },
+        { "suse", "sudo zypper install ffmpeg" },
+        { "opensuse", "sudo zypper install ffmpeg" },
+        { "alpine", "doas apk add ffmpeg" },
+        { "void", "sudo xbps-install ffmpeg" },
+        { "gentoo", "sudo emerge media-video/ffmpeg" },
+        { "solus", "sudo eopkg install ffmpeg" },
+        // Read-only or declarative systems, where the family's command would not work.
+        { "steamos", "" }, { "nixos", "" }, { "opensuse-microos", "" }, { "opensuse-aeon", "" },
+    };
+    for (size_t i = 0u; i < sizeof known / sizeof *known; i++) if (strcmp(id, known[i][0]) == 0) return known[i][1];
+    return NULL;
+}
+static const char *setup_command(const char *release, bool ostree) {
+    char line[512], ids[2][256] = { "", "" };
+    FILE *f = fopen(release, "re");
+    if (!f) return "";
+    while (fgets(line, sizeof line, f)) {
+        int k = strncmp(line, "ID=", 3u) == 0 ? 0 : strncmp(line, "ID_LIKE=", 8u) == 0 ? 1 : -1;
+        if (k < 0) continue;
+        size_t n = 0u;
+        for (const char *p = strchr(line, '=') + 1; *p && *p != '\n' && n < sizeof ids[k] - 1u; p++) if (*p != '"' && *p != '\'') ids[k][n++] = *p;
+        ids[k][n] = '\0';
+    }
+    fclose(f);
+    for (int k = 0; k < 2; k++) {
+        char *save = NULL;
+        for (char *id = strtok_r(ids[k], " ", &save); id; id = strtok_r(NULL, " ", &save)) {
+            const char *c = command_for(id);
+            // Image-based Fedoras have no working dnf.
+            if (c && ostree) return strstr(c, " dnf ") ? "rpm-ostree install ffmpeg-free" : "";
+            if (c) return c;
+        }
+    }
+    return "";
+}
+uint64_t bp_setup_command(uint8_t *out, size_t cap) {
+    const char *c = setup_command(access("/etc/os-release", R_OK) == 0 ? "/etc/os-release" : "/usr/lib/os-release", access("/run/ostree-booted", F_OK) == 0);
+    size_t n = strlen(c);
+    if (n > cap) return 0u;
+    memcpy(out, c, n);
+    return n;
+}
+bool bp_setup_can_run(void) { return false; }
+bool bp_setup_install(void) { return false; }
+
 // ---------------------------------------------------------------- file dialog (xdg-desktop-portal)
 
 static void opt_bool(DBusMessageIter *dict, const char *key, dbus_bool_t v) {
@@ -377,4 +433,68 @@ uint64_t bp_font_path(uint8_t *out, size_t cap) {
     }
     int n = fd >= 0 ? snprintf((char *)out, cap, "/proc/self/fd/%d", fd) : 0;
     return n > 0 && (size_t)n < cap ? (uint64_t)n : 0u;
+}
+
+typedef struct { char *name; bool dir; } bp_entry;
+
+size_t bp_list_dir(const char *path, bp_entry **out) {
+    DIR *d = opendir(path);
+    size_t n = 0u, cap = 0u;
+    bp_entry *es = NULL;
+    for (struct dirent *e; d && (e = readdir(d)) != NULL;) {
+        if (e->d_name[0] == '.') continue;
+        struct stat st;
+        // Follows links to files, but not to folders: that is where cycles come from.
+        if (fstatat(dirfd(d), e->d_name, &st, 0) != 0) continue;
+        bool dir = S_ISDIR(st.st_mode);
+        if (dir && fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode)) continue;
+        if (!dir && !S_ISREG(st.st_mode)) continue;
+        if (n == cap) {
+            cap = cap ? cap * 2u : 64u;
+            bp_entry *grown = realloc(es, cap * sizeof *es);
+            if (!grown) break;
+            es = grown;
+        }
+        char *name = strdup(e->d_name);
+        if (!name) break;
+        es[n++] = (bp_entry){ name, dir };
+    }
+    if (d) closedir(d);
+    *out = es;
+    return n;
+}
+int bp_path_kind(const char *path) {
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+    return S_ISDIR(st.st_mode) ? 2 : S_ISREG(st.st_mode) ? 1 : 0;
+}
+size_t bp_read_at(const char *path, uint64_t off, void *out, size_t n, uint64_t *size) {
+    *size = 0u;
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    struct stat st;
+    size_t got = 0u;
+    if (fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+        *size = (uint64_t)st.st_size;
+        while (got < n) {
+            ssize_t r = pread(fd, (char *)out + got, n - got, (off_t)(off + got));
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) break;
+            got += (size_t)r;
+        }
+    }
+    if (fd >= 0) close(fd);
+    return got;
+}
+// A whole file, for settings. Returns its size, and fills out only when that fits.
+uint64_t bp_load(const uint8_t *path_, size_t path_len, uint8_t *out, size_t cap) {
+    char *path = bp_strndup(path_, path_len);
+    uint64_t size = 0u;
+    if (path) (void)bp_read_at(path, 0u, out, cap, &size);
+    free(path);
+    return size;
+}
+uint64_t bp_random(void) {
+    uint64_t v = 0u;
+    if (getentropy(&v, sizeof v) != 0) v = (uint64_t)time(NULL) * 2654435761u ^ (uint64_t)getpid();
+    return v;
 }

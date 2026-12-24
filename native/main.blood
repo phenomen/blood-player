@@ -1,11 +1,216 @@
 namespace app
-pub fn main() -> u8 {
-    provide { ui.WindowHost } {
+
+const SAVE_AFTER_MS: u64 = 800
+
+struct Host {
+    settings: str = ""
+    dirty_at: u64 = 0
+    fed_ms: u64 = 0
+    samples: Vec<f32> = []
+    window: u64 = 0
+    looked_at: u64 = 0
+}
+
+/// Carries out what the player asked for.
+fn run_cmds(mut s: player.State, mut h: Host) needs { Sys } {
+    let list = std.mem.take(mut s.cmds)
+    for c in list {
+        match c {
+            .Play { src, headers, start_ms, dur_ms, gen } => Sys.play(std.bytes.of_str(source(src, headers)), start_ms, dur_ms, gen)
+            .Next { src, headers, dur_ms, gen } => Sys.next(std.bytes.of_str(source(src, headers)), dur_ms, gen)
+            .Stop => Sys.stop()
+            .Pause { on } => Sys.pause(if on { 1 } else { 0 })
+            .Seek { ms, gen, seq } => Sys.seek(ms, gen, seq)
+            .Volume { v } => Sys.volume(v)
+            .Open { folder, pane } => Sys.dialog(if folder { 1 } else { 0 }, pane)
+            .Http { id, method, url, headers, body } => {
+                let _ = Sys.http(id, std.bytes.of_str(method), std.bytes.of_str(url), std.bytes.of_str(headers), std.bytes.of_str(body))
+            }
+            .Read { id, src, off, len } => Sys.read(id, std.bytes.of_str(src), off, len)
+            .Copy { text } => { let _ = Sys.copy(h.window, std.bytes.of_str(text)) }
+            .Install => Sys.install()
+            .Save => if h.dirty_at == 0 { h.dirty_at = s.now_ms + 1 }
+        }
+    }
+}
+/// The engine takes an address and its header lines as one text. Paths go alone.
+fn source(src: str, headers: str) -> str {
+    if headers.is_empty() { src.clone() } else { "$src\n$headers" }
+}
+
+fn save(s: player.State, mut h: Host) needs { Sys } {
+    h.dirty_at = 0
+    if !h.settings.is_empty() { let _ = Sys.save(std.bytes.of_str(h.settings), std.bytes.of_str(s.to_saved())) }
+}
+
+/// Takes everything that happened since the last turn. Returns whether to redraw.
+fn take_events(mut s: player.State, mut h: Host) -> bool needs { Sys } {
+    let changed = false
+    let st: [u64; 9] = [0; 9]
+    Sys.status(mut st)
+    let error = ""
+    if st[5] != 0 && st[5] != s.seen_err {
+        let b = zeros(200)
+        let n = Sys.error(mut b)
+        error = text(b, n)
+    }
+    let a = player.Audio { gen: st[0], pos_ms: st[1], waiting: st[2] != 0, seek_done: st[3], ended: st[4], failed: st[5], lost: st[6] != 0, error, lacks: st[8] != 0 }
+    if s.on_audio(a) { changed = true }
+
+    let m: [u64; 5] = [0; 5]
+    while Sys.http_peek(mut m) != 0 {
+        let b = zeros(m[2])
+        let n = Sys.http_take(mut b)
+        s.on_http(m[0], m[1], text(b, n))
+        changed = true
+    }
+    while Sys.files_peek(mut m) != 0 {
+        let b = zeros(m[4])
+        let _ = Sys.files_take(mut b)
+        if m[0] == 1 {
+            let paths = split_nul(b)
+            if paths.is_empty() { s.say("No audio files in there.") } else { s.add_files(m[1], paths, []) }
+        } else { s.on_read(m[1], m[2], m[3], b) }
+        changed = true
+    }
+    if Sys.drop_len() > 0 {
+        let x = Sys.drop_x()
+        let y = Sys.drop_y()
+        let b = zeros(Sys.drop_len())
+        let _ = Sys.drop_take(mut b)
+        // A negative x is a dialog's answer and names its pane.
+        // A negative x is a dialog's answer and names its list.
+        let pane = if x < 0.0 { (-1.0 - x).to_u64() } else { s.target(x.to_f32(), y.to_f32()) }
+        Sys.scan(pane, b)
+    }
+    let hx = Sys.hover_x().to_f32()
+    let hy = Sys.hover_y().to_f32()
+    if hx != s.hover_x || hy != s.hover_y { s.hover_x = hx; s.hover_y = hy; changed = true }
+    if Sys.dialog_failed() != 0 { s.say("No file dialog here. Drop files instead."); changed = true }
+    match Sys.installed() {
+        1 => { s.helper_ready(); changed = true }
+        2 => { s.helper_failed(); changed = true }
+        _ => {}
+    }
+    // It may also arrive by the user's own hand while the offer stands.
+    if s.helper.open && !s.helper.busy && s.now_ms > h.looked_at + 1000 {
+        h.looked_at = s.now_ms
+        if Sys.ffmpeg() != 0 { s.helper_ready(); changed = true }
+    }
+    if !s.notice.is_empty() && s.now_ms > s.notice_until { s.notice = ""; changed = true }
+    changed
+}
+
+fn split_nul(b: Vec<u8>) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == 0 {
+            if i > from {
+                let name = std.text.from_utf8(b.slice(from, i)) catch { std.Malformed { .. } => "" }
+                if !name.is_empty() { out.push(name) }
+            }
+            from = i + 1
+        }
+    }
+    out
+}
+
+fn feed(mut s: player.State, mut h: Host, rate: f32) needs { Sys } {
+    let dt = std.f32.min((s.now_ms - h.fed_ms).to_f32() / 1000.0, 0.1)
+    if dt < 0.004 { return }
+    h.fed_ms = s.now_ms
+    let live = s.play.gen != 0 && !s.play.paused && !s.play.waiting && Sys.tap(mut h.samples) != 0
+    let bars = player.bar_count(s.w)
+    if live { s.viz.feed(h.samples, rate, dt, bars) } else { s.viz.feed([], rate, dt, bars) }
+}
+
+/// Files and folders named on the command line, made absolute. On Windows the scan does that itself.
+fn open_args(args: Vec<str>) needs { Sys, std.sys.Env } {
+    let list = std.bytes.Bytes.new()
+    let here = std.sys.Env.var("PWD") ?? ""
+    let skip = false
+    for a in args {
+        if skip { skip = false; continue }
+        // The window toolkit's own switches, used to render without a display.
+        if a == "--headless-render" || a == "--frames" { skip = true; continue }
+        if a.is_empty() || a.starts_with("--") { continue }
+        let full = if std.os.target() is .Windows || a.starts_with("/") || here.is_empty() { a.clone() } else { std.path.join(here, a) }
+        list.push_str(full)
+        list.push_byte(0)
+    }
+    if list.len() > 0 { Sys.scan(0, list) }
+}
+
+fn start(mut s: player.State, mut h: Host) needs { Sys } {
+    let b = zeros(4096)
+    let n = Sys.config_dir(mut b)
+    if n > 0 {
+        h.settings = "${text(b, n)}/player.json"
+        let none: Vec<u8> = []
+        let file = zeros(Sys.load(std.bytes.of_str(h.settings), mut none))
+        let len = Sys.load(std.bytes.of_str(h.settings), mut file)
+        if len > 0 && !s.restore(text(file, len)) {
+            // Keep a file we cannot read instead of writing over it.
+            h.settings.push(".new")
+            s.say("Settings file is damaged. It was left alone.")
+        }
+    }
+    if s.device.is_empty() { s.device = std.text.fmt_hex_u64(Sys.random(), 16) }
+    s.rng = Sys.random()
+    s.helper.installer = Sys.installer() != 0
+    let line = zeros(200)
+    let line_n = Sys.setup_command(mut line)
+    s.helper.command = text(line, line_n)
+    for _ in 0..player.viz.SIZE { h.samples.push(0.0) }
+}
+
+fn title(s: player.State) -> str {
+    if s.play.gen == 0 { "Blood Player" } else if s.play.artist.is_empty() { s.play.title.clone() } else { "${s.play.title} - ${s.play.artist}" }
+}
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    provide { ui.WindowHost, Sys } {
         let r = ui.app.Runner.open<ui.app.Main, player.Msg>()
         defer r.close()
-        let s = player.State {}
-        r.font(16, "/home/phen/.local/share/fonts/Geist Mono/GeistMono-Regular.otf")
-        while r.next(mut s, { _, mut sh => sh.window(ui.app.MAIN, "spike", 640.0, 400.0) }, { _, s, mut v => player.draw(s, mut v) }, { mut s, move _m, mut _c => s.n += 1 }) {}
+        let s = player.State.new()
+        let h = Host {}
+        start(mut s, mut h)
+        let font = zeros(256)
+        let font_n = Sys.font(mut font)
+        r.font(player.FACE, text(font, font_n))
+        let args = std.os.args()
+        let headless = args.contains("--headless-render")
+        open_args(args)
+        let first = true
+        while r.next(
+            mut s,
+            { s, mut sh =>
+                sh.window_with(ui.app.MAIN, title(s), ui.app.WindowSpec {
+                    kind: .Standard { initial_size: ui.app.Size { w: 320.0, h: 320.0 }, min: .Some(ui.app.Size { w: 280.0, h: 186.0 }) }
+                })
+                if s.animating() { sh.frame() }
+            },
+            { _w, s, mut v => player.draw(s, mut v) },
+            { mut s, move m, mut c => player.handle(mut s, move m, mut c) },
+        ) {
+            if first {
+                first = false
+                s.now_ms = r.now_ns() / 1000000
+            }
+            // The toolkit has printed why. Without a window there is nothing to control the sound with.
+            if r.open_error_count() > 0 { return 1 }
+            h.window = if headless { 0 } else { r.window_handle(ui.app.MAIN) }
+            Sys.turn(h.window)
+            s.now_ms = r.now_ns() / 1000000
+            if r.window(ui.app.MAIN) is .Some(info) { s.w = info.w; s.h = info.h }
+            let changed = take_events(mut s, mut h)
+            run_cmds(mut s, mut h)
+            if s.animating() || changed || s.viz.bars.len() != player.bar_count(s.w) { feed(mut s, mut h, 48000.0); changed = true }
+            if s.animating() || changed { r.invalidate(ui.app.MAIN) }
+            if h.dirty_at != 0 && s.now_ms > h.dirty_at + SAVE_AFTER_MS { save(s, mut h) }
+        }
+        if h.dirty_at != 0 { save(s, mut h) }
         0
     }
 }

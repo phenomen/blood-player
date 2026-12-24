@@ -1,0 +1,356 @@
+/// Title, artist and length of an audio file, read from a few small windows of it. The parser asks
+/// for bytes by failing with `Need`; the host reads that range on another thread and asks again.
+namespace player.tags
+
+pub struct Meta {
+    pub title: str = ""
+    pub artist: str = ""
+    pub dur_ms: u64 = 0
+}
+
+pub struct Need { pub off: u64, pub len: u64 }
+
+struct Window { off: u64, data: Vec<u8> }
+
+pub struct Windows {
+    pub size: u64 = 0
+    priv items: Vec<Window> = []
+}
+
+pub const FIRST: u64 = 65536
+const TEXT_MAX: u64 = 4096
+
+pub fn Windows.empty() -> Windows { Windows {} }
+pub fn Windows.add(mut w: Windows, off: u64, move data: Vec<u8>) {
+    w.items.push(Window { off, data })
+}
+
+/// A copy of `len` bytes at `off`, shorter only at the end of the file.
+fn Windows.get(w: Windows, off: u64, len: u64) -> Vec<u8> fails { Need } {
+    if off >= w.size { return [] }
+    let end = std.num.min(off + len, w.size)
+    for i in 0..w.items.len() {
+        let at = w.items[i].off
+        if off >= at && end <= at + w.items[i].data.len() {
+            return w.items[i].data.slice(off - at, end - at)
+        }
+    }
+    fail Need { off, len: std.num.max(end - off, std.num.min(FIRST, w.size - off)) }
+}
+
+fn be(b: Vec<u8>, at: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in at..at + n { v = v * 256 + (if i < b.len() { b[i].to_u64() } else { 0 }) }
+    v
+}
+fn le(b: Vec<u8>, at: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for k in 0..n {
+        let i = at + n - 1 - k
+        v = v * 256 + (if i < b.len() { b[i].to_u64() } else { 0 })
+    }
+    v
+}
+fn synchsafe(b: Vec<u8>, at: u64) -> u64 {
+    let v: u64 = 0
+    for i in at..at + 4 { v = v * 128 + (if i < b.len() { b[i].to_u64() % 128 } else { 0 }) }
+    v
+}
+fn tag_is(b: Vec<u8>, at: u64, t: str) -> bool {
+    if at + t.len() > b.len() { return false }
+    for i in 0..t.len() { if b[at + i] != t.byte(i) { return false } }
+    true
+}
+
+fn utf8(b: Vec<u8>, from: u64, to: u64) -> str {
+    let v: Vec<u8> = []
+    for i in from..std.num.min(to, b.len()) {
+        if b[i] == 0 { break }
+        v.push(b[i])
+    }
+    let s = std.text.from_utf8(v) catch { std.Malformed { .. } => latin1(b, from, to) }
+    s.trim().clone()
+}
+fn latin1(b: Vec<u8>, from: u64, to: u64) -> str {
+    let s: str = ""
+    for i in from..std.num.min(to, b.len()) {
+        if b[i] == 0 { break }
+        std.text.push_char(mut s, std.text.Char(b[i].to_u32()))
+    }
+    s.trim().clone()
+}
+fn utf16(b: Vec<u8>, from: u64, to: u64, big: bool) -> str {
+    let units: Vec<u16> = []
+    let i = from
+    while i + 1 < std.num.min(to, b.len()) {
+        let u = if big { be(b, i, 2) } else { le(b, i, 2) }
+        if u == 0 { break }
+        units.push(u.to_u16())
+        i += 2
+    }
+    std.utf16.utf16_to_utf8_lossy(units).trim().clone()
+}
+
+pub fn read(w: Windows) -> Meta fails { Need } {
+    let m = Meta {}
+    let start: u64 = 0
+    let h = w.get(0, 12)?
+    if tag_is(h, 0, "ID3") {
+        start = id3(w, 0, mut m)?
+        h = w.get(start, 12)?
+    }
+    if tag_is(h, 0, "fLaC") { flac(w, start + 4, mut m)? }
+    else if tag_is(h, 0, "OggS") { ogg(w, start, mut m)? }
+    else if tag_is(h, 0, "RIFF") { riff(w, mut m)? }
+    else if tag_is(h, 0, "FORM") { aiff(w, mut m)? }
+    else if tag_is(h, 4, "ftyp") { mp4(w, 0, w.size, 0, mut m)? }
+    else { mp3(w, start, mut m)? }
+    m
+}
+
+/// Reads an ID3v2 tag and returns the offset just past it.
+fn id3(w: Windows, at: u64, mut m: Meta) -> u64 fails { Need } {
+    let h = w.get(at, 10)?
+    if h.len() < 10 { return at }
+    let ver = h[3].to_u64()
+    let end = at + 10 + synchsafe(h, 6) + (if h[5].to_u64() / 16 % 2 == 1 { 10 } else { 0 })
+    let p = at + 10
+    if ver >= 3 && h[5].to_u64() / 64 % 2 == 1 {
+        let x = w.get(p, 4)?
+        p += if ver == 3 { be(x, 0, 4) + 4 } else { synchsafe(x, 0) }
+    }
+    let head: u64 = if ver == 2 { 6 } else { 10 }
+    while p + head < end && (m.title.is_empty() || m.artist.is_empty() || m.dur_ms == 0) {
+        let f = w.get(p, head)?
+        if f.len() < head || f[0] == 0 { break }
+        let size = if ver == 2 { be(f, 3, 3) } else if ver == 3 { be(f, 4, 4) } else { synchsafe(f, 4) }
+        let title = tag_is(f, 0, "TIT2") || tag_is(f, 0, "TT2")
+        let artist = tag_is(f, 0, "TPE1") || tag_is(f, 0, "TP1")
+        let length = tag_is(f, 0, "TLEN") || tag_is(f, 0, "TLE")
+        if title || artist || length {
+            let b = w.get(p + head, std.num.min(size, TEXT_MAX))?
+            let t = id3_text(b)
+            if title && m.title.is_empty() { m.title = t }
+            else if artist && m.artist.is_empty() { m.artist = t }
+            else if length { m.dur_ms = std.num.parse_u64(t) catch { std.Malformed { .. } | std.Overflow { .. } => 0 } }
+        }
+        p += head + size
+    }
+    end
+}
+fn id3_text(b: Vec<u8>) -> str {
+    if b.len() < 2 { return "" }
+    match b[0] {
+        0 => latin1(b, 1, b.len())
+        1 => {
+            if b.len() < 4 { return "" }
+            let big = b[1] == 0xFE
+            utf16(b, 3, b.len(), big)
+        }
+        2 => utf16(b, 1, b.len(), true)
+        _ => utf8(b, 1, b.len())
+    }
+}
+
+/// A run of `KEY=value` comments, as FLAC, Vorbis and Opus store them.
+fn comments(b: Vec<u8>, from: u64, mut m: Meta) {
+    let p = from + 4 + le(b, from, 4)
+    let n = le(b, p, 4)
+    p += 4
+    for _ in 0..std.num.min(n, 512) {
+        if p + 4 > b.len() { return }
+        let len = le(b, p, 4)
+        p += 4
+        let eq = p
+        while eq < std.num.min(p + len, b.len()) && b[eq] != '=' { eq += 1 }
+        if eq - p <= 16 {
+            let key = std.text.lower(latin1(b, p, eq))
+            if key == "title" && m.title.is_empty() { m.title = utf8(b, eq + 1, std.num.min(p + len, eq + TEXT_MAX)) }
+            if key == "artist" && m.artist.is_empty() { m.artist = utf8(b, eq + 1, std.num.min(p + len, eq + TEXT_MAX)) }
+        }
+        p += len
+    }
+}
+
+fn flac(w: Windows, at: u64, mut m: Meta) fails { Need } {
+    let p = at
+    for _ in 0..128 {
+        let h = w.get(p, 4)?
+        if h.len() < 4 { return }
+        let kind = h[0].to_u64() % 128
+        let size = be(h, 1, 3)
+        if kind == 0 {
+            let b = w.get(p + 4, 18)?
+            let rate = be(b, 10, 3) / 16
+            let samples = (be(b, 13, 1) % 16) * 4294967296 + be(b, 14, 4)
+            if rate > 0 { m.dur_ms = samples * 1000 / rate }
+        }
+        if kind == 4 { comments(w.get(p + 4, std.num.min(size, 262144))?, 0, mut m) }
+        p += 4 + size
+        if h[0] >= 128 || (kind != 0 && !m.title.is_empty()) { return }
+    }
+}
+
+fn ogg(w: Windows, start: u64, mut m: Meta) fails { Need } {
+    // Join the lacing of the first pages into packets; the second packet holds the comments.
+    let p = start
+    let packets: u64 = 0
+    let cur: Vec<u8> = []
+    let rate: u64 = 0
+    let skip: u64 = 0
+    while packets < 2 && cur.len() < 262144 {
+        let h = w.get(p, 27)?
+        if h.len() < 27 || !tag_is(h, 0, "OggS") { break }
+        let n = h[26].to_u64()
+        let lace = w.get(p + 27, n)?
+        let body = p + 27 + n
+        for i in 0..lace.len() {
+            let len = lace[i].to_u64()
+            if packets < 2 { cur.append_move(w.get(body, len)?) }
+            body += len
+            if len < 255 && packets < 2 {
+                if packets == 0 {
+                    if tag_is(cur, 0, "\x01vorbis") { rate = le(cur, 12, 4) }
+                    else if tag_is(cur, 0, "OpusHead") { rate = 48000; skip = le(cur, 10, 2) }
+                } else if tag_is(cur, 0, "\x03vorbis") { comments(cur, 7, mut m) }
+                else if tag_is(cur, 0, "OpusTags") { comments(cur, 8, mut m) }
+                packets += 1
+                cur = []
+            }
+        }
+        p = body
+    }
+    // The last page's granule position is the sample count.
+    let from = if w.size > FIRST { w.size - FIRST } else { 0 }
+    let tail = w.get(from, FIRST)?
+    let i = if tail.len() > 27 { tail.len() - 27 } else { 0 }
+    while i > 0 {
+        i -= 1
+        if tail[i] == 'O' && tag_is(tail, i, "OggS") {
+            let g = le(tail, i + 6, 8)
+            if rate > 0 && g > skip && g < 1099511627776 { m.dur_ms = (g - skip) * 1000 / rate }
+            return
+        }
+    }
+}
+
+fn riff(w: Windows, mut m: Meta) fails { Need } {
+    let p: u64 = 12
+    let bytes_per_s: u64 = 0
+    for _ in 0..64 {
+        let h = w.get(p, 8)?
+        if h.len() < 8 { return }
+        let size = le(h, 4, 4)
+        if tag_is(h, 0, "fmt ") { bytes_per_s = le(w.get(p + 8, 16)?, 8, 4) }
+        else if tag_is(h, 0, "data") && bytes_per_s > 0 { m.dur_ms = std.num.min(size, w.size - p) * 1000 / bytes_per_s }
+        else if tag_is(h, 0, "LIST") {
+            let b = w.get(p + 8, std.num.min(size, 16384))?
+            let q: u64 = 4
+            while tag_is(b, 0, "INFO") && q + 8 <= b.len() {
+                let len = le(b, q + 4, 4)
+                if tag_is(b, q, "INAM") { m.title = utf8(b, q + 8, q + 8 + len) }
+                if tag_is(b, q, "IART") { m.artist = utf8(b, q + 8, q + 8 + len) }
+                q += 8 + len + len % 2
+            }
+        } else if tag_is(h, 0, "id3 ") || tag_is(h, 0, "ID3 ") {
+            let keep = m.dur_ms
+            let _ = id3(w, p + 8, mut m)?
+            if keep > 0 { m.dur_ms = keep }
+        }
+        p += 8 + size + size % 2
+    }
+}
+
+fn aiff(w: Windows, mut m: Meta) fails { Need } {
+    let p: u64 = 12
+    for _ in 0..64 {
+        let h = w.get(p, 8)?
+        if h.len() < 8 { return }
+        let size = be(h, 4, 4)
+        if tag_is(h, 0, "COMM") {
+            let b = w.get(p + 8, 18)?
+            // The rate is an 80-bit float; audio rates only need its top 32 mantissa bits.
+            let exp = be(b, 8, 2) % 32768
+            let rate = if exp >= 16383 && exp < 16415 { be(b, 10, 4) >> (16414 - exp) } else { 0 }
+            if rate > 0 { m.dur_ms = be(b, 2, 4) * 1000 / rate }
+        } else if tag_is(h, 0, "NAME") { m.title = utf8(w.get(p + 8, std.num.min(size, TEXT_MAX))?, 0, size) }
+        else if tag_is(h, 0, "AUTH") { m.artist = utf8(w.get(p + 8, std.num.min(size, TEXT_MAX))?, 0, size) }
+        else if tag_is(h, 0, "ID3 ") {
+            let keep = m.dur_ms
+            let _ = id3(w, p + 8, mut m)?
+            if keep > 0 { m.dur_ms = keep }
+        }
+        p += 8 + size + size % 2
+    }
+}
+
+/// Walks the atoms that lead to the length and the iTunes tags.
+fn mp4(w: Windows, from: u64, to: u64, depth: u64, mut m: Meta) fails { Need } {
+    let p = from
+    for _ in 0..256 {
+        if p + 8 > to || depth > 6 { return }
+        let h = w.get(p, 16)?
+        if h.len() < 8 { return }
+        let size = be(h, 0, 4)
+        let head: u64 = 8
+        if size == 1 { size = be(h, 8, 8); head = 16 }
+        if size == 0 { size = to - p }
+        if size < head || size > to - p { return }
+        let end = p + size
+        let body = p + head
+        if tag_is(h, 4, "moov") || tag_is(h, 4, "udta") || tag_is(h, 4, "ilst") { mp4(w, body, end, depth + 1, mut m)? }
+        else if tag_is(h, 4, "meta") { mp4(w, body + 4, end, depth + 1, mut m)? }
+        else if tag_is(h, 4, "mvhd") {
+            let b = w.get(body, 32)?
+            let wide = b.len() > 0 && b[0] == 1
+            let scale = if wide { be(b, 20, 4) } else { be(b, 12, 4) }
+            let units = if wide { be(b, 24, 8) } else { be(b, 16, 4) }
+            if scale > 0 && units < 1099511627776 { m.dur_ms = units * 1000 / scale }
+        } else if h[4] == 0xA9 && (tag_is(h, 5, "nam") || tag_is(h, 5, "ART")) {
+            let b = w.get(body, std.num.min(size - head, TEXT_MAX))?
+            let t = utf8(b, 16, b.len())
+            if tag_is(h, 5, "nam") { m.title = t } else { m.artist = t }
+        }
+        p = end
+    }
+}
+
+const RATES_V1: [u64; 16] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0]
+const RATES_V2: [u64; 16] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0]
+
+fn mp3(w: Windows, start: u64, mut m: Meta) fails { Need } {
+    let b = w.get(start, 16384)?
+    let i: u64 = 0
+    while i + 200 < b.len() {
+        let h = be(b, i, 4)
+        let ver = h >> 19 & 3
+        let layer = h >> 17 & 3
+        let br = h >> 12 & 15
+        let sr = h >> 10 & 3
+        if h >> 21 == 2047 && ver != 1 && layer == 1 && br > 0 && br < 15 && sr < 3 {
+            let base: u64 = if sr == 0 { 44100 } else if sr == 1 { 48000 } else { 32000 }
+            let rate = if ver == 3 { base } else if ver == 2 { base / 2 } else { base / 4 }
+            let kbps = if ver == 3 { RATES_V1[br] } else { RATES_V2[br] }
+            let per: u64 = if ver == 3 { 1152 } else { 576 }
+            let mono = h >> 6 & 3 == 3
+            let side: u64 = if ver == 3 { if mono { 17 } else { 32 } } else if mono { 9 } else { 17 }
+            let x = i + 4 + side
+            if (tag_is(b, x, "Xing") || tag_is(b, x, "Info")) && b[x + 7].to_u64() % 2 == 1 {
+                m.dur_ms = be(b, x + 8, 4) * per * 1000 / rate
+            } else if tag_is(b, i + 36, "VBRI") {
+                m.dur_ms = be(b, i + 50, 4) * per * 1000 / rate
+            } else {
+                m.dur_ms = (w.size - start - i) * 8 / kbps
+            }
+            break
+        }
+        i += 1
+    }
+    if m.title.is_empty() && w.size > 128 {
+        let t = w.get(w.size - 128, 128)?
+        if tag_is(t, 0, "TAG") {
+            m.title = latin1(t, 3, 33)
+            if m.artist.is_empty() { m.artist = latin1(t, 33, 63) }
+        }
+    }
+}

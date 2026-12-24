@@ -309,7 +309,8 @@ const keyCode = key => key === 'Enter' ? 13
 // The DOM is a keyboard and accessibility surface split between base (`#access`) and overlay
 // (`#access-overlay`) containers. Pointer hits are resolved inside Window.input, even when
 // controls cross in the middle of a spring.
-export function semantics(access, accessOverlay, send, commit, getPointerMode = null) {
+// `mapKey` (blood-player addition) turns a DOM key event into `[mods, code]`, or null to use the default handling.
+export function semantics(access, accessOverlay, send, commit, getPointerMode = null, mapKey = null) {
   const containers = accessOverlay ? [access, accessOverlay] : [access]
   const nodes = new Map()
   const pendingMoves = new Map()
@@ -518,6 +519,13 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
     if (emitClear) action(focus, 0n)
   }
   const onKeyDown = e => {
+    const mapped = !e.defaultPrevented && !e.isComposing && !e.target.isComposing?.() ? mapKey?.(e, isTextTarget(e.target)) : null
+    if (mapped) {
+      e.preventDefault()
+      setClass('pointer-focus', false)
+      send(ev.key, mapped[0], mapped[1])
+      return
+    }
     if (e.defaultPrevented || e.metaKey || e.altKey || e.ctrlKey || e.isComposing) return
     const wasPointer = !!(getPointerMode && getPointerMode())
     if (isTextTarget(e.target)) {
@@ -605,7 +613,11 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
         if (input) {
           if (b.readOnly !== readOnly) b.readOnly = readOnly
         }
-        if (b.ariaLabel !== c.name) b.ariaLabel = c.name
+        // Painted controls can carry their only spoken label in View.describe.
+        const name = c.name || (input ? '' : c.value)
+        if (b.ariaLabel !== name) b.ariaLabel = name
+        if (input && c.name === 'Password' && b.type !== 'password') b.type = 'password'
+        if (input && c.name === 'Filter' && !b.placeholder) b.placeholder = c.name
         if (input) b.syncEditor(c, frame)
         const isPlainButton = !input && c.role !== ROLE.switch
         if (isPlainButton && (c.flags & A11Y_FLAG.selectable)) b.ariaPressed = String(!!(c.flags & A11Y_FLAG.selected))
@@ -627,7 +639,7 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
           b.removeAttribute('role')
           b.removeAttribute('aria-checked')
         }
-        const desc = !input && c.value && c.value !== c.name && !isMixedSwitch ? c.value : ''
+        const desc = !input && c.value && c.value !== name && !isMixedSwitch ? c.value : ''
         if (desc) b.setAttribute('aria-description', desc)
         else b.removeAttribute('aria-description')
         const ref = host.children[idx] ?? null
@@ -859,7 +871,7 @@ export async function start(opts = {}) {
   }
   const [wasmRes, renRes] = await Promise.allSettled([
     load('surface.wasm').then(r => r.arrayBuffer()),
-    renderer(back, onDeviceLost, overlayBack),
+    renderer(back, onDeviceLost, overlayBack, !!opts?.canvas2d),
   ])
   let destroyRenderer = renRes.status === 'fulfilled' ? renRes.value[2] : () => {}
   if (wasmRes.status === 'rejected') { destroyRenderer(); removeCreatedOverlays(); throw wasmRes.reason }
@@ -989,6 +1001,8 @@ export async function start(opts = {}) {
     }
     if (tornDown || ui.dead) return null
     if (sendSeq !== mySeq) return lastFrame
+    opts?.after?.(type)
+    if (sendSeq !== mySeq) return lastFrame
     const state = frame.wakeup.kind === 'now' ? 'moving' : frame.wakeup.kind === 'at' ? 'waiting' : 'at rest'
     setText('counter', `${++serial} · ${state}`)
     setText('stats', `${frame.count} shapes · ${frame.runs.length} labels · ${frame.controls.length} HTML controls`)
@@ -1093,7 +1107,7 @@ export async function start(opts = {}) {
         failRuntime(err)
         return false
       }
-    }, () => lastInputWasPointer)
+    }, () => lastInputWasPointer, opts?.mapKey)
     setText('status', `Blood / Wasm / ${kind}`)
     setText('renderer', kind === 'WebGPU' ? 'WebGPU uses the shared WGSL shader' : 'Canvas 2D draws the shapes here')
     const onPointerUp = e => {
@@ -1171,6 +1185,13 @@ export async function start(opts = {}) {
     const inSurface = node => !!node && (surface.contains(node) || access.contains(node) || accessOverlay.contains(node))
     listen(window, 'keydown', e => {
       if (tornDown || ui.dead) return
+      const mapped = !e.defaultPrevented && !e.isComposing ? opts?.mapKey?.(e, isTextTarget(e.target)) : null
+      if (mapped) {
+        e.preventDefault()
+        lastInputWasPointer = false
+        send(ev.key, mapped[0], mapped[1])
+        return
+      }
       const noMod = !e.metaKey && !e.ctrlKey && !e.altKey
       let needKeyModeSync = false
       if (noMod && !e.isComposing && !e.defaultPrevented && (e.key === 'Tab' || (!isTextTarget(e.target) && isNavKey(e.key)))) {
@@ -1250,6 +1271,7 @@ export async function start(opts = {}) {
     teardown.announce = announcer.announce
     if (!showShapes) applyShapesVis()
     if (!showLabels) applyLabelsVis()
+    opts?.ready?.({ ui, send, surface })
     resize()
     return teardown
   } catch (err) {
@@ -1267,6 +1289,6 @@ function fail(err) {
   }
 }
 
-if (typeof document !== 'undefined' && document.getElementById('surface')) {
+if (typeof document !== 'undefined' && document.getElementById('surface') && !document.getElementById('surface').dataset.manual) {
   start().catch(fail)
 }

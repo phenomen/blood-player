@@ -13,6 +13,8 @@ const FACES = {
   [FACE.mono]: '400 {s}px ui-monospace,SFMono-Regular,Menlo,monospace',
   [FACE.light]: '300 {s}px system-ui,sans-serif',
   [FACE.tabularMono]: '400 {s}px ui-monospace,SFMono-Regular,Menlo,monospace',
+  // Blood Player's own face, `player.FACE`.
+  16: '400 {s}px "Geist Mono",monospace',
 }
 
 export const load = async path => {
@@ -515,8 +517,8 @@ function buildQuadBuckets(data, count, clipCount, field, pointerFocus, part) {
   return { order, baseFirst, ovFirst }
 }
 
-export async function renderer(back, fail, overlay = null) {
-  if (typeof navigator !== 'undefined' && navigator.gpu) {
+export async function renderer(back, fail, overlay = null, canvas2d = false) {
+  if (!canvas2d && typeof navigator !== 'undefined' && navigator.gpu) {
     let device = null
     let destroyed = false
     try {

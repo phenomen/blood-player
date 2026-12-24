@@ -1,0 +1,139 @@
+/// Jellyfin's HTTP API: addresses, headers and the few answers the player reads.
+namespace player.jellyfin
+
+pub const VERSION: str = "0.1.0"
+
+/// What to try for an address as typed. A name without a scheme is tried over HTTPS first.
+pub fn bases(typed: str) -> Vec<str> {
+    let t = typed.trim().clone()
+    for i in 0..t.len() {
+        if t.byte(i) == '#' || t.byte(i) == '?' { t = t[0..i].clone(); break }
+    }
+    t = strip_end(t, "/")
+    t = strip_end(t, "/index.html")
+    t = strip_end(t, "/web")
+    t = strip_end(t, "/")
+    if t.is_empty() { return [] }
+    let low = std.text.ascii_lower_str(t)
+    if low.starts_with("http://") || low.starts_with("https://") { return [t] }
+    ["https://$t", "http://$t"]
+}
+fn strip_end(s: str, end: str) -> str {
+    let n = s.len()
+    while n >= end.len() && s[0..n].ends_with(end) { n -= end.len() }
+    s[0..n].clone()
+}
+
+/// The base a redirect of `/System/Info/Public` points to.
+pub fn redirect_base(location: str) -> Option<str> {
+    let end = "/System/Info/Public"
+    if location.starts_with("http") && location.ends_with(end) { .Some(location[0..location.len() - end.len()].clone()) } else { .None }
+}
+
+pub fn auth(device: str, web: bool, token: str) -> str {
+    let on = if web { "Browser" } else if std.os.target() is .Windows { "Windows" } else { "Linux" }
+    let h = "Authorization: MediaBrowser Client=\"Blood Player\", Device=\"$on\", DeviceId=\"$device\", Version=\"${VERSION}\""
+    if !token.is_empty() { h.push(", Token=\"$token\"") }
+    h.push("\n")
+    h
+}
+
+fn esc(s: str) -> str {
+    let out: str = ""
+    std.enc.push_percent(mut out, s, std.enc.PercentSet.Component)
+    out
+}
+
+pub fn info_url(base: str) -> str { "$base/System/Info/Public" }
+pub fn login_url(base: str) -> str { "$base/Users/AuthenticateByName" }
+
+@derive(std.Json)
+struct LoginBody { Username: str, Pw: str }
+pub fn login_body(user: str, pass: str) -> str {
+    std.json.encode(LoginBody { Username: user.clone(), Pw: pass.clone() })
+}
+
+pub fn albums_url(v: player.Server) -> str {
+    "${v.url}/Items?userId=${v.user_id}&recursive=true&includeItemTypes=MusicAlbum,Playlist&mediaTypes=Audio,Unknown&sortBy=AlbumArtist,ProductionYear,SortName&enableImages=false&enableUserData=false"
+}
+pub fn tracks_url(v: player.Server, a: player.Album) -> str {
+    let tail = "&enableImages=false&enableUserData=false"
+    match a.kind {
+        .List => "${v.url}/Playlists/${esc(a.id)}/Items?userId=${v.user_id}$tail"
+        .Album => "${v.url}/Items?userId=${v.user_id}&parentId=${esc(a.id)}&recursive=true&includeItemTypes=Audio&sortBy=ParentIndexNumber,IndexNumber,SortName$tail"
+        .All => "${v.url}/Items?userId=${v.user_id}&recursive=true&includeItemTypes=Audio&sortBy=AlbumArtist,Album,ParentIndexNumber,IndexNumber,SortName$tail"
+    }
+}
+
+/// Original bytes when the player can decode them, otherwise an MP3 made by the server.
+pub fn stream_url(v: player.Server, item: str, device: str, web: bool) -> str {
+    let direct = if web { "mp3,flac,wav,ogg,aac,m4a%7Caac,webma" } else { "mp3,flac,wav,ogg%7Cvorbis" }
+    let u = "${v.url}/Audio/${esc(item)}/universal?userId=${v.user_id}&deviceId=$device&container=$direct&audioCodec=mp3&transcodingContainer=mp3&transcodingProtocol=http&maxStreamingBitrate=140000000"
+    if web { u.push("&ApiKey=${esc(v.token)}") }
+    u
+}
+
+/// The server's name.
+pub fn read_info(body: str) -> str fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(body))
+    let _ = c.field("Version")?
+    c.str_or("ServerName", "Jellyfin")?
+}
+
+pub fn read_login(body: str, base: str, name: str) -> player.Server fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(body))
+    let u = c.field("User")?
+    let id = u.field("Id")?.as_str()?
+    let sid = c.str_or("ServerId", "")?
+    player.Server {
+        key: "$sid-$id", name: name.clone(), url: base.clone(),
+        user: u.str_or("Name", "")?, user_id: id, token: c.field("AccessToken")?.as_str()?
+    }
+}
+
+pub fn read_albums(body: str) -> Vec<player.Album> fails { std.json.Bad } {
+    let out: Vec<player.Album> = [player.Album { id: "", name: "All tracks", kind: .All }]
+    let bytes = std.bytes.of_str(body)
+    let list = std.json.Cursor.new(bytes).field("Items")?
+    while list.next_elem()? is .Some(e) {
+        let kind: player.AlbumKind = if e.str_or("Type", "")? == "Playlist" { .List } else { .Album }
+        out.push(player.Album {
+            id: e.field("Id")?.as_str()?, name: text(e, "Name")?, by: text(e, "AlbumArtist")?
+            year: number(e, "ProductionYear")?, kind
+        })
+    }
+    out
+}
+
+/// Tracks for `server`, without ids of their own yet.
+pub fn read_tracks(body: str, server: str) -> Vec<player.Track> fails { std.json.Bad } {
+    let out: Vec<player.Track> = []
+    let bytes = std.bytes.of_str(body)
+    let list = std.json.Cursor.new(bytes).field("Items")?
+    while list.next_elem()? is .Some(e) {
+        if e.str_or("Type", "Audio")? != "Audio" { continue }
+        let by = text(e, "AlbumArtist")?
+        if e.get_field("Artists")? is .Some(found) && found.kind()? is .Array {
+            let a = found
+            let joined: str = ""
+            while a.next_elem()? is .Some(one) {
+                if !joined.is_empty() { joined.push(", ") }
+                joined.push(one.as_str()?)
+            }
+            if !joined.is_empty() { by = joined }
+        }
+        let id = e.field("Id")?.as_str()?
+        out.push(player.Track { id: 0, src: "jf:$server/$id", title: text(e, "Name")?, artist: by, dur_ms: number(e, "RunTimeTicks")? / 10000, known: true })
+    }
+    out
+}
+
+// The server writes null for what it does not know.
+fn text(e: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    let .Some(f) = e.get_field(key)? else { return "" }
+    if f.kind()? is .Str { f.as_str()? } else { "" }
+}
+fn number(e: std.json.Cursor, key: str) -> u64 fails { std.json.Bad } {
+    let .Some(f) = e.get_field(key)? else { return 0 }
+    if f.kind()? is .Number { f.as_u64()? } else { 0 }
+}

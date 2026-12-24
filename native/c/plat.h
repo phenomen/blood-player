@@ -36,6 +36,13 @@ static inline void bp_wait(bp_cond *c, bp_mutex *m, uint32_t ms) {
 static inline void bp_wake_all(bp_cond *c) { pthread_cond_broadcast(c); }
 #endif
 
+#ifdef _WIN32
+// Absolute and free of the 260 character limit. The caller frees it.
+wchar_t *bp_wide_path(const char *path);
+// The same without the \\?\ prefix, as people write it: absolute, with backslashes. The caller frees it.
+char *bp_full_path(const char *path);
+#endif
+
 typedef void (*bp_thread_fn)(void *arg);
 // Starts a detached thread. Returns false when the system refuses.
 bool bp_thread(bp_thread_fn fn, void *arg);
@@ -82,6 +89,10 @@ bp_child *bp_ffmpeg_open(const char *path, uint32_t rate, double start_s);
 size_t bp_child_read(bp_child *c, void *out, size_t n);
 void bp_child_close(bp_child *c);
 bool bp_ffmpeg_present(void);
+
+// ---- getting ffmpeg ----
+bool bp_setup_can_run(void);                                 // the system has an installer to call
+bool bp_setup_install(void);                                 // runs it, on its own thread; true when ffmpeg is there after
 
 // ---- files picked in a dialog land in the ui drop queue, so both take one path ----
 void ui_drop_push_uris(const char *uris, size_t len, double x, double y);

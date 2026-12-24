@@ -1,0 +1,58 @@
+/// Where things sit in a window of a given size. Drawing and hit-testing both read this.
+///
+/// Top to bottom, as in classic Winamp: display, position, buttons, then the two lists as tabs over
+/// one list area, with the list's own actions along the bottom.
+namespace player
+
+pub const SEEK_H: f32 = 12.0
+pub const BAR_H: f32 = 28.0
+pub const TAB_H: f32 = 22.0
+pub const TAB_W: f32 = 48.0
+pub const FOOT_H: f32 = 22.0
+pub const FILTER_H: f32 = 24.0
+pub const ROW_H: f32 = 18.0
+pub const STRIP_ROW: f32 = 20.0
+// Three fields, two lines of feedback and four 4px gaps.
+const LOGIN_H: f32 = 114.0
+
+@derive(Copy)
+pub struct Geo {
+    pub w: f32
+    pub h: f32
+    pub show_h: f32
+    /// Width of the time and visualizer block at the left of the display.
+    pub viz_w: f32
+    pub tab_y: f32
+    pub list_y: f32
+    /// The ffmpeg offer between the list and the footer. 0 when there is none.
+    pub strip: f32 = 0.0
+}
+
+pub fn Geo.of(w: f32, h: f32) -> Geo {
+    let show_h = std.f32.floor(std.f32.clamp(h * 0.18, 66.0, 200.0))
+    let tab_y = show_h + SEEK_H + BAR_H
+    Geo { w, h, show_h, viz_w: std.f32.floor(std.f32.clamp(w * 0.4, 112.0, 640.0)), tab_y, list_y: tab_y + TAB_H }
+}
+pub fn Geo.top(g: Geo, panel: Panel) -> f32 { g.list_y + (if panel == .Albums { FILTER_H } else { 0.0 }) }
+pub fn Geo.list_h(g: Geo, panel: Panel) -> f32 { std.f32.max(g.h - g.top(panel) - FOOT_H - g.strip, 0.0) }
+/// The layout as it is now, with whatever the state adds.
+pub fn State.geo(s: State) -> Geo { s.geo_in(s.w, s.h) }
+fn State.geo_in(s: State, w: f32, h: f32) -> Geo {
+    let g = Geo.of(w, h)
+    g.strip = if !s.helper.open { 0.0 } else if s.helper.installer || s.helper.command.is_empty() || s.helper.busy { STRIP_ROW + 1.0 } else { STRIP_ROW * 2.0 }
+    // Keep the form or at least one complete row usable in short windows.
+    let panel = s.panes[s.focus].panel
+    let needed = if panel == .Login { LOGIN_H } else { ROW_H }
+    if g.list_h(panel) < needed {
+        g.show_h = 0.0
+        g.tab_y = if h - g.strip - FOOT_H - TAB_H - BAR_H >= needed { BAR_H } else { 0.0 }
+        g.list_y = g.tab_y + TAB_H
+    }
+    g
+}
+/// The tab under a point, or `NONE`.
+pub fn Geo.tab_at(g: Geo, x: f32, y: f32) -> u64 {
+    if y < g.tab_y || y >= g.list_y || x < 0.0 || x >= TAB_W * 2.0 { return NONE }
+    if x < TAB_W { 0 } else { 1 }
+}
+pub fn Geo.in_list(g: Geo, x: f32, y: f32) -> bool { x >= 0.0 && x < g.w && y >= g.list_y && y < g.h }

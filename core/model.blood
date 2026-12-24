@@ -1,0 +1,265 @@
+/// The whole player as plain data. Hosts feed it events and carry out the `Cmd`s it queues, so the
+/// native and web builds share every rule about what plays next.
+namespace player
+
+pub const NONE: u64 = std.u64.MAX
+pub const MAX_PROBES: u64 = 64
+/// How far back Back can go when shuffling.
+const MAX_TRAIL: u64 = 1000
+
+pub struct Track {
+    pub id: u64
+    /// An absolute path, a web file (`web:7`), or a server item (`jf:SERVER/ITEM`).
+    pub src: str
+    pub title: str
+    pub artist: str = ""
+    pub dur_ms: u64 = 0
+    /// Tags were read, or never will be.
+    pub known: bool = false
+    pub failed: bool = false
+    /// Had its turn since the list last started over.
+    pub played: bool = false
+}
+
+@derive(std.Json)
+pub struct Server {
+    pub key: str
+    pub name: str
+    pub url: str
+    pub user: str
+    pub user_id: str
+    pub token: str
+}
+
+@derive(Copy, Eq)
+pub enum AlbumKind { All, Album, List }
+
+/// Something a server can add to a pane in one go.
+pub struct Album {
+    pub id: str
+    pub name: str
+    pub by: str = ""
+    pub year: u64 = 0
+    pub kind: AlbumKind = .Album
+}
+
+@derive(Copy, Eq)
+pub enum Panel { Tracks, Servers, Login, Albums }
+
+pub struct Pane {
+    pub tracks: Vec<Track> = []
+    /// Tracks taken out by CLEAR, until the pane changes again.
+    pub undo: Vec<Track> = []
+    pub sel: u64 = NONE
+    pub scroll: f32 = 0.0
+    pub panel: Panel = .Tracks
+    pub server: str = ""
+    pub albums: Vec<Album> = []
+    pub shown: Vec<u64> = []
+    pub filter: str = ""
+    pub pick: u64 = 0
+    pub list_scroll: f32 = 0.0
+    pub busy: bool = false
+    pub url: str = ""
+    pub user: str = ""
+    pub pass: str = ""
+    pub error: str = ""
+}
+
+pub struct Play {
+    /// Names one playback to the audio engine. 0 is stopped.
+    pub gen: u64 = 0
+    pub track: u64 = 0
+    pub at: u64 = 0
+    pub pane: u64 = 0
+    pub paused: bool = false
+    pub pos_ms: u64 = 0
+    pub waiting: bool = false
+    pub next_gen: u64 = 0
+    pub next: u64 = 0
+    pub seek_ms: u64 = 0
+    pub seek_seq: u64 = 0
+    pub seek_done: u64 = 0
+    pub scrub: Option<u64> = .None
+    pub title: str = ""
+    pub artist: str = ""
+    pub dur_ms: u64 = 0
+}
+
+/// Work for the host, in order.
+@derive(std.Json)
+pub enum Cmd {
+    Play { src: str, headers: str, start_ms: u64, dur_ms: u64, gen: u64 }
+    /// The track to splice after the current one. An empty `src` clears it.
+    Next { src: str, headers: str, dur_ms: u64, gen: u64 }
+    Stop
+    Pause { on: bool }
+    Seek { ms: u64, gen: u64, seq: u64 }
+    Volume { v: f64 }
+    Open { folder: bool, pane: u64 }
+    Http { id: u64, method: str, url: str, headers: str, body: str }
+    Read { id: u64, src: str, off: u64, len: u64 }
+    Save
+    /// Puts text on the clipboard.
+    Copy { text: str }
+    /// Has the system install ffmpeg.
+    Install
+}
+
+pub struct Audio {
+    pub gen: u64 = 0
+    pub pos_ms: u64 = 0
+    pub waiting: bool = false
+    pub seek_done: u64 = 0
+    pub ended: u64 = 0
+    pub failed: u64 = 0
+    pub lost: bool = false
+    pub error: str = ""
+    /// It failed only because ffmpeg is missing.
+    pub lacks: bool = false
+}
+
+/// ffmpeg decodes what the player cannot. When a track needs it and it is missing, the player offers a way to get it.
+pub struct Helper {
+    pub open: bool = false
+    /// The user said LATER, which holds until the player is closed.
+    pub later: bool = false
+    pub busy: bool = false
+    pub copied: bool = false
+    /// The host can install it when asked.
+    pub installer: bool = false
+    /// Otherwise what to type on this system, when the host knows.
+    pub command: str = ""
+    /// Tracks that wait for it.
+    pub waiting: Vec<u64> = []
+}
+
+@derive(Copy, Eq)
+pub enum Ask { Find { pane: u64 }, Login { pane: u64 }, Albums { pane: u64 }, Tracks { pane: u64 } }
+
+pub struct Call {
+    pub id: u64
+    pub ask: Ask
+    pub url: str
+    pub server: str = ""
+    pub name: str = ""
+    pub tries: u64 = 0
+}
+
+pub struct Probe {
+    pub id: u64
+    pub src: str
+    pub win: player.tags.Windows
+    pub tries: u64 = 0
+}
+
+/// A row being dragged with the pointer.
+pub struct Drag {
+    pub pane: u64
+    pub id: u64
+    pub x: f32
+    pub y: f32
+    pub live: bool = false
+}
+
+pub struct State {
+    pub panes: Vec<Pane>
+    pub servers: Vec<Server> = []
+    pub play: Play = Play {}
+    /// The open tab.
+    pub focus: u64 = 0
+    /// What STOP stopped, so PLAY starts it again.
+    pub last: u64 = 0
+    pub volume: f32 = 0.8
+    pub shuffle: bool = false
+    /// Tracks played before the current one, oldest first. Back follows it when shuffling.
+    pub trail: Vec<u64> = []
+    /// Random state. The time of each draw is mixed in, so a host without a seed still varies.
+    pub rng: u64 = 1
+    pub viz: player.viz.Analyzer
+    pub cmds: Vec<Cmd> = []
+    pub calls: Vec<Call> = []
+    pub probes: Vec<Probe> = []
+    /// Tracks whose tags are still to be read, taken from `untagged_at` on.
+    pub untagged: Vec<u64> = []
+    pub untagged_at: u64 = 0
+    pub drag: Option<Drag> = .None
+    /// The pane whose scroll bar is held.
+    pub scrolling: u64 = NONE
+    /// Where a file drag from outside hovers. Negative when none does.
+    pub hover_x: f32 = -1.0
+    pub hover_y: f32 = -1.0
+    pub helper: Helper = Helper {}
+    pub notice: str = ""
+    pub notice_until: u64 = 0
+    pub now_ms: u64 = 0
+    pub w: f32 = 320.0
+    pub h: f32 = 320.0
+    pub next_id: u64 = 1
+    pub next_gen: u64 = 1
+    pub next_call: u64 = 1
+    pub seen_err: u64 = 0
+    pub device: str = ""
+    /// Where keyboard focus goes next, `ui.Id.none()` for nowhere in particular.
+    pub focus_on: Option<ui.Id> = .None
+    /// Browsers cannot send headers with media, so the token goes in the address there.
+    pub web: bool = false
+}
+
+pub fn State.new() -> State {
+    State { panes: [Pane {}, Pane {}], viz: player.viz.Analyzer.new() }
+}
+
+pub fn State.say(mut s: State, move text: str) {
+    s.notice = text
+    s.notice_until = s.now_ms + 5000
+}
+
+/// (pane, row) of a track, wherever it moved.
+pub fn State.find(s: State, id: u64) -> Option<(u64, u64)> {
+    for p in 0..2 {
+        for i in 0..s.panes[p].tracks.len() {
+            if s.panes[p].tracks[i].id == id { return .Some((p, i)) }
+        }
+    }
+    .None
+}
+
+pub fn State.server_ix(s: State, key: str) -> u64 {
+    for i in 0..s.servers.len() {
+        if s.servers[i].key == key { return i }
+    }
+    NONE
+}
+
+/// Whether frames must keep coming: sound is moving or the bars are still falling.
+pub fn State.animating(s: State) -> bool {
+    (s.play.gen != 0 && !s.play.paused) || s.viz.live
+}
+
+pub fn clock(ms: u64) -> str {
+    let t = ms / 1000
+    let out = ""
+    if t >= 3600 {
+        std.text.push_u64(mut out, t / 3600)
+        out.push(":")
+        if t / 60 % 60 < 10 { out.push("0") }
+    }
+    std.text.push_u64(mut out, t / 60 % 60)
+    out.push(":")
+    if t % 60 < 10 { out.push("0") }
+    std.text.push_u64(mut out, t % 60)
+    out
+}
+
+/// The file's name without folders or extension.
+pub fn stem(path: str) -> str {
+    let from: u64 = 0
+    let dot: u64 = path.len()
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == '/' || b == '\\' { from = i + 1; dot = path.len() }
+        else if b == '.' && i > from { dot = i }
+    }
+    path[from..dot].clone()
+}

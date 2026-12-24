@@ -1,0 +1,52 @@
+/// The C side. Everything here returns at once: slow work runs on its own thread and is polled.
+namespace app
+
+extern service Sys {
+    fn turn(host: u64) = "bp_app_turn";
+    fn play(src: [u8], start_ms: u64, dur_ms: u64, gen: u64) = "bp_audio_play";
+    fn next(src: [u8], dur_ms: u64, gen: u64) = "bp_audio_next";
+    fn stop() = "bp_audio_stop";
+    fn pause(on: u64) = "bp_audio_pause";
+    fn seek(ms: u64, gen: u64, seq: u64) = "bp_audio_seek";
+    fn volume(v: f64) = "bp_audio_volume";
+    fn status(mut out: [u64]) = "bp_audio_status";
+    fn error(mut out: [u8]) -> u64 = "bp_audio_error";
+    fn tap(mut out: [f32]) -> u64 = "bp_audio_tap";
+    fn http(id: u64, method: [u8], url: [u8], headers: [u8], body: [u8]) -> u64 = "bp_http_send";
+    fn http_peek(mut meta: [u64]) -> u64 = "bp_http_peek";
+    fn http_take(mut out: [u8]) -> u64 = "bp_http_take";
+    fn scan(pane: u64, paths: [u8]) = "bp_scan";
+    fn read(id: u64, path: [u8], off: u64, len: u64) = "bp_read";
+    fn files_peek(mut meta: [u64]) -> u64 = "bp_files_peek";
+    fn files_take(mut out: [u8]) -> u64 = "bp_files_take";
+    fn dialog(folder: u64, pane: u64) = "bp_dialog_open";
+    fn dialog_failed() -> u64 = "bp_dialog_failed";
+    /// ffmpeg can be started right now.
+    fn ffmpeg() -> u64 = "bp_ffmpeg_here";
+    /// This system has an installer the player may call.
+    fn installer() -> u64 = "bp_setup_can";
+    /// What the user would type to install it. Empty when unknown.
+    fn setup_command(mut out: [u8]) -> u64 = "bp_setup_command";
+    fn install() = "bp_setup_run";
+    /// 1 once after an install worked, 2 once after it did not.
+    fn installed() -> u64 = "bp_setup_done";
+    fn copy(host: u64, text: [u8]) -> u64 = "blood_ui_clipboard_write";
+    fn config_dir(mut out: [u8]) -> u64 = "bp_config_dir";
+    fn load(path: [u8], mut out: [u8]) -> u64 = "bp_load";
+    fn save(path: [u8], data: [u8]) -> u64 = "bp_save_private";
+    fn font(mut out: [u8]) -> u64 = "bp_font_path";
+    fn random() -> u64 = "bp_random";
+    fn drop_len() -> u64 = "blood_ui_drop_len";
+    fn drop_take(mut out: [u8]) -> u64 = "blood_ui_drop_take";
+    fn drop_x() -> f64 = "blood_ui_drop_x";
+    fn drop_y() -> f64 = "blood_ui_drop_y";
+    fn hover_x() -> f64 = "blood_ui_drop_hover_x";
+    fn hover_y() -> f64 = "blood_ui_drop_hover_y";
+}
+
+fn zeros(n: u64) -> Vec<u8> {
+    Vec.zeroed_u8(n)
+}
+fn text(v: Vec<u8>, n: u64) -> str {
+    std.text.from_utf8(v.slice(0, std.num.min(n, v.len()))) catch { std.Malformed { .. } => "" }
+}

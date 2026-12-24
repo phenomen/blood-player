@@ -1,0 +1,435 @@
+namespace player
+
+fn demo(n: u64) -> State {
+    let s = State.new()
+    let paths: Vec<str> = []
+    for i in 0..n { paths.push("/m/$i.mp3") }
+    s.add_files(0, paths, [])
+    s
+}
+/// Names of the queued commands, for short assertions.
+fn names(s: State) -> str {
+    let out: str = ""
+    for c in s.cmds {
+        out.push(match c {
+            .Play { .. } => "play "
+            .Next { src, .. } => if src.is_empty() { "nonext " } else { "next " }
+            .Stop => "stop "
+            .Pause { on } => if on { "pause " } else { "resume " }
+            .Seek { .. } => "seek "
+            .Volume { .. } => "vol "
+            .Open { .. } => "open "
+            .Http { .. } => "http "
+            .Read { .. } => "read "
+            .Save => "save "
+            .Copy { .. } => "copy "
+            .Install => "install "
+        })
+    }
+    out
+}
+fn heard(mut s: State) { let _ = s.on_audio(Audio { gen: s.play.gen, pos_ms: 10, seek_done: s.play.seek_seq }) }
+
+test "clock text pads minutes and seconds" {
+    assert clock(0) == "0:00"
+    assert clock(65000) == "1:05"
+    assert clock(3725000) == "1:02:05"
+}
+test "stem drops folders and the extension" {
+    assert stem("/a/b.c/One Two.flac") == "One Two"
+    assert stem("C:\\x\\y.mp3") == "y"
+    assert stem(".hidden") == ".hidden"
+}
+
+test "opening files plays the first and queues the second" {
+    let s = demo(3)
+    assert names(s).starts_with("vol resume play next read read read ")
+    assert s.play.track == s.panes[0].tracks[0].id
+    assert s.play.next == s.panes[0].tracks[1].id
+}
+test "opening files while something plays only appends" {
+    let s = demo(1)
+    s.cmds = []
+    s.add_files(1, ["/n/a.flac"], [])
+    assert !names(s).contains("play ")
+    assert s.play.pane == 0
+    assert s.panes[1].tracks.len() == 1
+}
+test "the engine moving on makes the next track current" {
+    let s = demo(3)
+    heard(mut s)
+    let second = s.play.next
+    s.cmds = []
+    assert s.on_audio(Audio { gen: s.play.next_gen, pos_ms: 5 })
+    assert s.play.track == second
+    assert s.play.next == s.panes[0].tracks[2].id
+    assert names(s) == "next "
+}
+test "a list of one repeats itself" {
+    let s = demo(1)
+    heard(mut s)
+    let id = s.play.track
+    for _ in 0..3 {
+        assert s.play.next == id
+        assert s.on_audio(Audio { gen: s.play.next_gen, pos_ms: 5 })
+        assert s.play.track == id
+    }
+}
+test "with nothing left to follow, playback ends in silence" {
+    let s = demo(1)
+    heard(mut s)
+    update(mut s, .Clear { pane: 0 })
+    assert s.play.next == 0
+    assert s.on_audio(Audio { gen: s.play.gen, ended: s.play.gen, seek_done: s.play.seek_seq })
+    assert s.play.gen == 0
+}
+test "a track that fails is marked and skipped" {
+    let s = demo(3)
+    assert s.on_audio(Audio { failed: s.play.gen, error: "bad" })
+    assert s.panes[0].tracks[0].failed
+    assert s.play.track == s.panes[0].tracks[1].id
+    assert s.notice == "0: bad"
+    assert s.on_audio(Audio { gen: s.play.gen, failed: s.play.next_gen, error: "bad" })
+    assert s.panes[0].tracks[2].failed
+    // Only the playing track is left, so it repeats. When it fails too, nothing does.
+    assert s.play.next == s.play.track
+    assert s.on_audio(Audio { failed: s.play.gen, error: "bad" })
+    assert s.play.gen == 0
+}
+test "removing the playing track keeps the order after it" {
+    let s = demo(4)
+    heard(mut s)
+    s.panes[0].sel = 0
+    let third = s.panes[0].tracks[1].id
+    update(mut s, .Remove)
+    assert s.play.next == third
+    assert s.play.gen != 0
+}
+test "clear can be undone" {
+    let s = demo(3)
+    update(mut s, .Clear { pane: 0 })
+    assert s.panes[0].tracks.is_empty()
+    assert s.play.next == 0
+    update(mut s, .Clear { pane: 0 })
+    assert s.panes[0].tracks.len() == 3
+    assert s.play.next == s.panes[0].tracks[1].id
+}
+test "a track moves to the other pane and keeps playing" {
+    let s = demo(3)
+    heard(mut s)
+    let gen = s.play.gen
+    s.panes[0].sel = 0
+    update(mut s, .SendOver)
+    assert s.play.gen == gen
+    assert s.play.pane == 1
+    assert s.play.next == s.play.track
+    assert s.panes[1].tracks.len() == 1
+}
+test "reorder moves one step and stops at the ends" {
+    let s = demo(3)
+    s.panes[0].sel = 0
+    let id = s.panes[0].tracks[0].id
+    update(mut s, .Reorder { by: 1 })
+    assert s.panes[0].tracks[1].id == id && s.panes[0].sel == 1
+    update(mut s, .Reorder { by: 1 })
+    update(mut s, .Reorder { by: 1 })
+    assert s.panes[0].tracks[2].id == id && s.panes[0].sel == 2
+}
+test "dragging a row reorders it, or moves it to the tab it is dropped on" {
+    let s = demo(3)
+    let g = Geo.of(s.w, s.h)
+    let id = s.panes[0].tracks[1].id
+    update(mut s, .Press { pane: 0, y: 20.0, clicks: 1, x_abs: 50.0, y_abs: g.list_y + 20.0 })
+    update(mut s, .DragTo { x: 52.0, y: g.list_y + 21.0 })
+    assert s.drag is .Some(_)
+    update(mut s, .DragTo { x: 60.0, y: g.list_y + 100.0 })
+    update(mut s, .DragEnd)
+    assert s.panes[0].tracks[2].id == id
+    update(mut s, .Press { pane: 0, y: 40.0, clicks: 1, x_abs: 50.0, y_abs: g.list_y + 40.0 })
+    update(mut s, .DragTo { x: TAB_W + 5.0, y: g.tab_y + 5.0 })
+    update(mut s, .DragEnd)
+    assert s.panes[1].tracks.len() == 1 && s.panes[1].tracks[0].id == id
+    assert s.focus == 0
+}
+test "a drop lands in the tab under it, else in the open list" {
+    let s = demo(1)
+    let g = Geo.of(s.w, s.h)
+    assert s.target(TAB_W + 5.0, g.tab_y + 5.0) == 1
+    assert s.target(5.0, 5.0) == 0
+    s.focus = 1
+    assert s.target(100.0, g.list_y + 50.0) == 1 && s.target(5.0, g.tab_y + 5.0) == 0
+}
+test "stop keeps the place, and play starts that track again" {
+    let s = demo(3)
+    update(mut s, .Skip { by: 1 })
+    let id = s.play.track
+    update(mut s, .Stop)
+    assert s.play.gen == 0
+    update(mut s, .Play)
+    assert s.play.gen != 0 && s.play.track == id
+}
+test "text is cut and wrapped to whole columns" {
+    assert fit("abcdef", 6) == "abcdef" && fit("abcdef", 4) == "abc…" && fit("abc", 1) == ""
+    let w = wrap("one two three", 7)
+    assert w.len() == 2 && w[0] == "one two" && w[1] == "three"
+}
+test "a click without movement moves nothing" {
+    let s = demo(3)
+    update(mut s, .Press { pane: 0, y: 20.0, clicks: 1, x_abs: 50.0, y_abs: 200.0 })
+    update(mut s, .DragEnd)
+    assert s.panes[0].tracks.len() == 3 && s.panes[0].sel == 1
+}
+test "double-click plays that row" {
+    let s = demo(3)
+    update(mut s, .Press { pane: 0, y: 40.0, clicks: 2, x_abs: 50.0, y_abs: 200.0 })
+    assert s.play.track == s.panes[0].tracks[2].id
+}
+test "back restarts a track after three seconds" {
+    let s = demo(3)
+    let _ = s.on_audio(Audio { gen: s.play.next_gen, pos_ms: 9000 })
+    let id = s.play.track
+    update(mut s, .Skip { by: -1 })
+    assert s.play.track == id && s.play.pos_ms == 0
+    update(mut s, .Skip { by: -1 })
+    assert s.play.track != id
+}
+test "the position holds at the target until the seek lands" {
+    let s = demo(1)
+    s.play.dur_ms = 100000
+    heard(mut s)
+    update(mut s, .Scrub { ratio: 0.5 })
+    update(mut s, .ScrubEnd)
+    assert s.play.pos_ms == 50000
+    let _ = s.on_audio(Audio { gen: s.play.gen, pos_ms: 200, seek_done: 0 })
+    assert s.play.pos_ms == 50000
+    let _ = s.on_audio(Audio { gen: s.play.gen, pos_ms: 50020, seek_done: 1 })
+    assert s.play.pos_ms == 50020
+}
+test "keyboard steps scroll the selection into view" {
+    let s = demo(100)
+    for _ in 0..60 { update(mut s, .Step { by: 1 }) }
+    assert s.panes[0].sel == 59
+    let y = 59.0 * ROW_H - s.scroll_of(0)
+    assert y >= 0.0 && y + ROW_H <= Geo.of(s.w, s.h).list_h(.Tracks) + 0.01
+}
+test "settings and playlists survive a round trip" {
+    let s = demo(2)
+    s.device = "abc"
+    update(mut s, .Volume { ratio: 0.33 })
+    update(mut s, .Viz)
+    update(mut s, .Shuffle)
+    s.add_files(1, ["web:1"], ["Song.mp3"])
+    s.servers.push(Server { key: "k", name: "Home", url: "http://h", user: "u", user_id: "i", token: "t" })
+    let t = State.new()
+    assert t.restore(s.to_saved())
+    assert t.panes[0].tracks.len() == 2 && t.panes[1].tracks.len() == 0
+    assert t.panes[0].tracks[1].src == "/m/1.mp3"
+    assert t.volume == 0.33 && t.viz.kind == .Wave && t.shuffle && t.device == "abc" && t.servers[0].token == "t"
+    assert t.play.gen == 0
+    let old = State.new()
+    assert old.restore("{\"version\":1,\"volume\":0.5}") && !old.shuffle
+    let u = State.new()
+    assert !u.restore("{\"nope")
+}
+test "a tone lights the bars around its frequency" {
+    let a = player.viz.Analyzer.new()
+    let x: Vec<f32> = []
+    for i in 0..player.viz.SIZE { x.push(0.5 * std.f32.sin(std.f32.TAU * 1000.0 * i.to_f32() / 48000.0)) }
+    a.feed(x, 48000.0, 0.016, 100)
+    let best: u64 = 0
+    for i in 0..100 { if a.bars[i] > a.bars[best] { best = i } }
+    // 1 kHz sits at log(1000/40)/log(16000/40) = 0.537 of the way.
+    assert best >= 52 && best <= 55
+    assert a.bars[best] > 0.9 && a.bars[10] < 0.05 && a.bars[95] < 0.05
+    for _ in 0..200 { a.feed([], 48000.0, 0.016, 100) }
+    assert !a.live && a.peaks[best] == 0.0
+}
+test "the trace starts on a rising crossing" {
+    let a = player.viz.Analyzer.new()
+    a.kind = .Wave
+    let x: Vec<f32> = []
+    for i in 0..player.viz.SIZE { x.push(0.5 * std.f32.sin(std.f32.TAU * 440.0 * i.to_f32() / 48000.0 + 1.0)) }
+    a.feed(x, 48000.0, 0.016, 100)
+    assert a.wave[0] > 0.0 && a.wave[0] < 0.04 && a.wave[5] > a.wave[0]
+}
+test "with nothing selected, steps enter the list from its ends" {
+    assert shift(NONE, 1, 5) == 0 && shift(NONE, -1, 5) == 4 && shift(NONE, 1000000, 5) == 4 && shift(NONE, -1000000, 5) == 0
+    assert shift(2, 1, 5) == 3 && shift(4, 1, 5) == 4 && shift(NONE, 1, 0) == NONE
+}
+test "a mouse click on a button acts and lets go of the keyboard" {
+    let s = demo(1)
+    update(mut s, .Tap { then: [Msg.Viz] })
+    assert s.viz.kind == .Wave && s.focus_on is .Some(_)
+}
+
+/// Lets the current track end by itself. Returns the row that plays next.
+fn roll(mut s: State) -> u64 {
+    let _ = s.on_audio(Audio { gen: s.play.next_gen, pos_ms: 5, seek_done: s.play.seek_seq })
+    update(mut s, .Sized { w: s.w, h: s.h })
+    s.play.at
+}
+fn pick(mut s: State, row: u64) {
+    s.panes[0].sel = row
+    update(mut s, .Enter)
+}
+test "in order, the list starts over after its last track" {
+    let s = demo(3)
+    assert roll(mut s) == 1 && roll(mut s) == 2 && roll(mut s) == 0 && roll(mut s) == 1
+    pick(mut s, 2)
+    assert roll(mut s) == 0 && roll(mut s) == 1 && roll(mut s) == 2
+}
+test "shuffled, every track plays once before any plays again" {
+    for seed in 1..40 {
+        let s = demo(8)
+        s.rng = seed
+        update(mut s, .Shuffle)
+        let last = s.play.at
+        for round in 0..3 {
+            let seen: [bool; 8] = [false; 8]
+            if round == 0 { seen[0] = true }
+            let count: u64 = if round == 0 { 7 } else { 8 }
+            for _ in 0..count {
+                let i = roll(mut s)
+                assert !seen[i] && i != last
+                seen[i] = true
+                last = i
+            }
+        }
+    }
+}
+test "shuffled orders differ" {
+    let first: Vec<u64> = []
+    let differ = false
+    for seed in 1..10 {
+        let s = demo(8)
+        s.rng = seed
+        update(mut s, .Shuffle)
+        let out: Vec<u64> = []
+        for _ in 0..7 { out.push(roll(mut s)) }
+        if seed == 1 { first = out } else { for i in 0..7 { if out[i] != first[i] { differ = true } } }
+    }
+    assert differ
+}
+test "picking a track by hand gives every track its turn again" {
+    let s = demo(6)
+    update(mut s, .Shuffle)
+    for _ in 0..3 { let _ = roll(mut s) }
+    pick(mut s, 4)
+    let seen: [bool; 6] = [false; 6]
+    seen[4] = true
+    for _ in 0..5 { let i = roll(mut s); assert !seen[i]; seen[i] = true }
+}
+test "skipping ahead uses up turns too" {
+    let s = demo(5)
+    update(mut s, .Shuffle)
+    let seen: [bool; 5] = [false; 5]
+    seen[0] = true
+    for _ in 0..4 { let next = s.play.next; update(mut s, .Skip { by: 1 }); assert s.play.track == next && !seen[s.play.at]; seen[s.play.at] = true }
+}
+test "the queued shuffle pick holds until it is played" {
+    let s = demo(50)
+    update(mut s, .Shuffle)
+    let next = s.play.next
+    for i in 0..20 { s.now_ms = i * 7; update(mut s, .Louder { by: 0.01 }); assert s.play.next == next }
+}
+test "back retraces a shuffle, and the track left early keeps its turn" {
+    let s = demo(6)
+    update(mut s, .Shuffle)
+    let a = s.play.at
+    let b = roll(mut s)
+    let c = roll(mut s)
+    update(mut s, .Skip { by: -1 })
+    assert s.play.at == b
+    update(mut s, .Skip { by: -1 })
+    assert s.play.at == a
+    let seen: [bool; 6] = [false; 6]
+    for _ in 0..5 { seen[roll(mut s)] = true }
+    assert seen[b] && seen[c] && !seen[a]
+}
+test "going back and forward in order skips nothing" {
+    let s = demo(4)
+    assert roll(mut s) == 1 && roll(mut s) == 2
+    update(mut s, .Skip { by: -1 })
+    update(mut s, .Skip { by: -1 })
+    assert s.play.at == 0
+    assert roll(mut s) == 1 && roll(mut s) == 2 && roll(mut s) == 3
+}
+test "tracks added at the end of a round play before it starts over" {
+    let s = demo(2)
+    update(mut s, .Shuffle)
+    assert roll(mut s) == 1 && s.play.next == s.panes[0].tracks[0].id
+    s.add_files(0, ["/m/new.mp3"], [])
+    assert s.play.next == s.panes[0].tracks[2].id
+}
+test "switching back to order goes on from the current track" {
+    let s = demo(5)
+    pick(mut s, 2)
+    update(mut s, .Shuffle)
+    update(mut s, .Shuffle)
+    assert !s.shuffle && s.play.next == s.panes[0].tracks[3].id
+}
+
+test "a missing ffmpeg is offered once, and its tracks play when it arrives" {
+    let s = demo(1)
+    s.helper.installer = true
+    let id = s.panes[0].tracks[0].id
+    let tall = s.geo().list_h(.Tracks)
+    assert s.on_audio(Audio { failed: s.play.gen, error: "needs ffmpeg", lacks: true })
+    assert s.helper.open && s.play.gen == 0 && s.panes[0].tracks[0].failed
+    assert s.geo().list_h(.Tracks) < tall
+    s.cmds = []
+    update(mut s, .Install)
+    update(mut s, .Install)
+    assert names(s) == "install " && s.helper.busy
+    s.helper_failed()
+    assert s.helper.open && !s.helper.busy
+    s.helper_ready()
+    assert !s.helper.open && !s.panes[0].tracks[0].failed && s.play.track == id
+}
+test "saying later keeps the ffmpeg offer away" {
+    let s = demo(2)
+    s.helper.command = "sudo pacman -S ffmpeg"
+    assert s.on_audio(Audio { gen: s.play.gen, failed: s.play.next_gen, error: "needs ffmpeg", lacks: true })
+    assert s.helper.open
+    s.cmds = []
+    update(mut s, .CopyCommand)
+    assert names(s) == "copy " && s.helper.copied
+    update(mut s, .Later)
+    s.play_id(s.panes[0].tracks[1].id)
+    assert s.on_audio(Audio { failed: s.play.gen, error: "needs ffmpeg", lacks: true })
+    assert !s.helper.open && s.helper.waiting.len() == 1
+}
+test "other failures do not offer ffmpeg" {
+    let s = demo(1)
+    assert s.on_audio(Audio { failed: s.play.gen, error: "bad" })
+    assert !s.helper.open
+}
+
+test "short windows make room for sign-in and keep tab targets aligned" {
+    let s = State.new()
+    update(mut s, .Sized { w: 280.0, h: 186.0 })
+    assert s.geo().show_h == 66.0
+    update(mut s, .AddServer { pane: 0 })
+    let g = s.geo()
+    assert g.show_h == 0.0 && g.tab_y == BAR_H
+    assert g.list_h(.Login) >= 114.0
+    assert s.target(TAB_W + 1.0, BAR_H + 1.0) == 1
+    s.helper.open = true
+    s.helper.command = "install ffmpeg"
+    assert s.geo().list_h(.Login) >= 102.0
+    s.helper.installer = true
+    assert s.geo().strip == STRIP_ROW + 1.0
+    update(mut s, .Sized { w: 320.0, h: 320.0 })
+    assert s.geo().show_h == 66.0
+}
+
+test "a short window fits a complete row below the album filter or above the ffmpeg offer" {
+    let s = State.new()
+    update(mut s, .Sized { w: 280.0, h: 186.0 })
+    s.panes[0].panel = .Albums
+    assert s.geo().list_h(.Albums) >= ROW_H
+    s.panes[0].panel = .Tracks
+    s.helper.open = true
+    s.helper.command = "install ffmpeg"
+    assert s.geo().list_h(.Tracks) >= ROW_H
+}

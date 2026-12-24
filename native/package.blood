@@ -1,3 +1,4 @@
+/// The desktop player: a window loop over `player`, with audio, HTTP, dialogs and disk access in C.
 Package {
     name: "blood-player"
     entry: "app.main"
@@ -6,4 +7,21 @@ Package {
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.app", allow_ffi: true }
     ]
+    ffi: .Some { value: Ffi {
+        symbols: ["bp_*", "blood_ui_drop_*", "blood_ui_clipboard_write"]
+        common: Link {
+            c_sources: ["c/common.c", "c/net.c", "c/files.c", "c/audio.c", "c/miniaudio_impl.c"]
+            include_dirs: ["c"]
+            c_flags: ["-std=gnu23", "-O2"]
+        }
+        linux: Link {
+            c_sources: ["c/os_linux.c"]
+            c_flags: ["-I/usr/include/dbus-1.0", "-I/usr/lib/dbus-1.0/include", "-I/usr/lib/x86_64-linux-gnu/dbus-1.0/include"]
+            libs: ["curl", "dbus-1", "m", "pthread", "dl"]
+        }
+        windows: Link {
+            c_sources: ["c/os_win.c"]
+            libs: ["winhttp", "ole32", "shell32", "bcrypt", "user32", "advapi32", "uuid"]
+        }
+    } }
 }

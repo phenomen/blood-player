@@ -1,3 +1,4 @@
+/// The player without a host: state, rules, tags, Jellyfin, visualizer maths and the view.
 Package {
     name: "player"
     caps: []

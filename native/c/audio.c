@@ -48,6 +48,7 @@ static struct {
     uint32_t nseg;
     uint64_t seek_done, ended_gen, err_gen;
     char err[200];
+    bool err_ffmpeg;                                         // it failed only for want of ffmpeg
     bool source_done;                                        // nothing more will be decoded
     bool device_lost;
     // decode thread only
@@ -198,17 +199,20 @@ static ma_decoder_config dec_config(void) {
 
 static FILE *open_utf8(const char *path) {
 #ifdef _WIN32
-    wchar_t w[32768];
-    return MultiByteToWideChar(CP_UTF8, 0u, path, -1, w, 32768) ? _wfopen(w, L"rb") : NULL;
+    wchar_t *w = bp_wide_path(path);
+    FILE *f = w ? _wfopen(w, L"rb") : NULL;
+    free(w);
+    return f;
 #else
     return fopen(path, "rb");
 #endif
 }
 static ma_result dec_file(const char *path, const ma_decoder_config *c, ma_decoder *d) {
 #ifdef _WIN32
-    wchar_t w[32768];
-    if (!MultiByteToWideChar(CP_UTF8, 0u, path, -1, w, 32768)) return MA_INVALID_ARGS;
-    return ma_decoder_init_file_w(w, c, d);
+    wchar_t *w = bp_wide_path(path);
+    ma_result r = w ? ma_decoder_init_file_w(w, c, d) : MA_INVALID_ARGS;
+    free(w);
+    return r;
 #else
     return ma_decoder_init_file(path, c, d);
 #endif
@@ -233,6 +237,8 @@ static void src_prefetch(Src *s, const Desc *d) {
     if (nl) *nl = '\n';
 }
 
+static const char NEEDS_FFMPEG[] = "needs ffmpeg";
+
 static bool src_open(Src *s, char *err, size_t cap) {
     snprintf(err, cap, "cannot decode this file");
     if (!s->d.src) return false;
@@ -255,7 +261,7 @@ static bool src_open(Src *s, char *err, size_t cap) {
         s->has_dec = s->open = true;
         return true;
     }
-    if (!bp_ffmpeg_present()) { snprintf(err, cap, "this format needs ffmpeg, which is not installed"); return false; }
+    if (!bp_ffmpeg_present()) { snprintf(err, cap, "%s", NEEDS_FFMPEG); return false; }
     s->child = bp_ffmpeg_open(s->d.src, E.rate, 0.0);
     s->head = s->child ? malloc(CHUNK * CH * sizeof(float)) : NULL;
     if (s->head) s->head_n = bp_child_read(s->child, s->head, CHUNK * CH * sizeof(float)) / (CH * sizeof(float));
@@ -346,6 +352,7 @@ static void report(uint64_t gen, const char *err) {
     bp_lock(&E.mu);
     E.err_gen = gen;
     snprintf(E.err, sizeof E.err, "%s", err);
+    E.err_ffmpeg = strcmp(err, NEEDS_FFMPEG) == 0;
     bp_unlock(&E.mu);
     bp_wake();
 }
@@ -572,16 +579,15 @@ void bp_audio_stop(void) {
     signal_engine();
     bp_unlock(&E.mu);
 }
-uint64_t bp_audio_seek(uint64_t ms, uint64_t gen) {
+void bp_audio_seek(uint64_t ms, uint64_t gen, uint64_t seq) {
     bp_lock(&E.mu);
     E.seek_ms = ms;
     E.seek_gen = gen;
     E.has_seek = true;
-    uint64_t seq = ++E.seek_seq;
+    E.seek_seq = seq;
     atomic_store(&E.interrupt, true);
     signal_engine();
     bp_unlock(&E.mu);
-    return seq;
 }
 void bp_audio_pause(uint64_t paused) {
     atomic_store(&E.paused, paused != 0u);
@@ -595,9 +601,9 @@ void bp_audio_volume(double v) {
     atomic_store(&E.volume, (float)(v * v * v));             // cubic, so the slider feels even
 }
 
-// out: audible gen, position ms, waiting for data, last finished seek, ended gen, failed gen, device lost, sample rate
+// out: audible gen, position ms, waiting for data, last finished seek, ended gen, failed gen, device lost, sample rate, failed for want of ffmpeg
 void bp_audio_status(uint64_t *out, size_t n) {
-    if (n < 8u) return;
+    if (n < 9u) return;
     bp_lock(&E.mu);
     uint64_t rd = atomic_load(&E.rd), skip = atomic_load(&E.skip), wr = atomic_load(&E.wr);
     uint64_t heard = skip > rd ? skip : rd;
@@ -615,6 +621,7 @@ void bp_audio_status(uint64_t *out, size_t n) {
     out[5] = E.err_gen;
     out[6] = E.device_lost;
     out[7] = E.rate;
+    out[8] = E.err_ffmpeg;
     bp_unlock(&E.mu);
 }
 uint64_t bp_audio_error(uint8_t *out, size_t cap) {

@@ -197,6 +197,9 @@ pub fn Surface.focus_value<Msg>(s: Surface<Msg>) -> Option<str> {
 
 /// Returns the next wakeup schedule derived from `s`'s window state.
 @budget(max_heap_allocs: 0)
+/// Asks for a new frame after the host changed the model outside an event. (blood-player addition)
+pub fn Surface.invalidate<Msg>(mut s: Surface<Msg>) { s.win.invalidate() }
+
 pub fn Surface.wakeup<Msg>(s: Surface<Msg>) -> Wakeup {
     if s.win.quit {
         Wakeup.Idle
