@@ -433,3 +433,81 @@ test "a short window fits a complete row below the album filter or above the ffm
     s.helper.command = "install ffmpeg"
     assert s.geo().list_h(.Tracks) >= ROW_H
 }
+
+test "starting a track in any list takes over from the one before" {
+    let s = State.new()
+    for p in 0..PANES { s.add_files(p, ["/$p/a.mp3", "/$p/b.mp3"], []) }
+    // Only the first list started by itself.
+    assert s.play.pane == 0
+    let gen = s.play.gen
+    for k in 1..PANES + 1 {
+        let p = k % PANES
+        s.cmds = []
+        s.focus = p
+        s.panes[p].sel = 0
+        update(mut s, .Enter)
+        // One playback with a new name, and what follows comes from the same list.
+        assert names(s) == "vol resume play next "
+        assert s.play.gen > gen && s.play.pane == p && s.play.track == s.panes[p].tracks[0].id
+        assert s.play.next == s.panes[p].tracks[1].id
+        let count: u64 = 0
+        for q in 0..PANES { for i in 0..s.panes[q].tracks.len() { if s.is_active(q, i) { count += 1 } } }
+        assert count == 1
+        // A late word about the old playback changes nothing.
+        let id = s.play.track
+        let _ = s.on_audio(Audio { gen, pos_ms: 9000, ended: gen })
+        assert s.play.track == id && s.play.pos_ms == 0
+        gen = s.play.gen
+    }
+}
+test "a track sent on passes through every list and comes back" {
+    let s = demo(1)
+    heard(mut s)
+    let gen = s.play.gen
+    for k in 1..PANES + 1 {
+        s.panes[s.focus].sel = 0
+        update(mut s, .SendOver)
+        assert s.panes[k % PANES].tracks.len() == 1 && s.play.pane == k % PANES && s.play.gen == gen
+        update(mut s, .Focus { pane: k % PANES })
+    }
+}
+test "every list is saved, and a file from when there were two still loads" {
+    let s = State.new()
+    for p in 0..PANES { s.add_files(p, ["/m/$p.mp3"], []) }
+    let t = State.new()
+    assert t.restore(s.to_saved())
+    for p in 0..PANES { assert t.panes[p].tracks.len() == 1 && t.panes[p].tracks[0].src == "/m/$p.mp3" }
+    let old = State.new()
+    assert old.restore("{\"version\":1,\"a\":[{\"src\":\"/x.mp3\"}],\"b\":[{\"src\":\"/y.mp3\"}]}")
+    assert old.panes[0].tracks.len() == 1 && old.panes[1].tracks.len() == 1 && old.panes[4].tracks.is_empty()
+}
+test "each tab has its own place, with room beside them in the smallest window" {
+    let g = Geo.of(280.0, 186.0)
+    for p in 0..PANES {
+        assert g.tab_at(TAB_W * p.to_f32(), g.tab_y) == p && g.tab_at(TAB_W * (p + 1).to_f32() - 1.0, g.tab_y) == p
+    }
+    assert g.tab_at(TAB_W * PANES.to_f32(), g.tab_y) == NONE && TAB_W * PANES.to_f32() < g.w
+    assert pane_name(0) == "A" && pane_name(4) == "E"
+}
+test "a long title waits, scrolls to its end, rests and starts over" {
+    assert rolled(0, 40.0) == 0.0 && rolled(ROLL_WAIT_MS - 1, 40.0) == 0.0
+    assert rolled(ROLL_WAIT_MS + 500, 40.0) == 20.0
+    assert rolled(ROLL_WAIT_MS + 1000, 40.0) == 40.0 && rolled(ROLL_WAIT_MS + 1000 + ROLL_REST_MS - 1, 40.0) == 40.0
+    assert rolled(ROLL_WAIT_MS + 1000 + ROLL_REST_MS + 1, 40.0) == 0.0
+    assert rolled(5000, 0.0) == 0.0 && rolled(5000, -3.0) == 0.0
+}
+test "only a playing title that does not fit scrolls, from its start each time" {
+    let s = demo(2)
+    s.now_ms = 1000
+    assert s.rolls("a long title", 40.0) && !s.rolls("abc", 40.0)
+    update(mut s, .Toggle)
+    assert !s.rolls("a long title", 40.0)
+    s.now_ms = 7000
+    update(mut s, .Toggle)
+    assert s.rolls("a long title", 40.0) && s.play.since == 7000
+    s.now_ms = 9000
+    assert s.on_audio(Audio { gen: s.play.next_gen, pos_ms: 5 })
+    assert s.play.since == 9000
+    update(mut s, .Stop)
+    assert !s.rolls("a long title", 40.0)
+}

@@ -1,13 +1,13 @@
 /// Where things sit in a window of a given size. Drawing and hit-testing both read this.
 ///
-/// Top to bottom, as in classic Winamp: display, position, buttons, then the two lists as tabs over
-/// one list area, with the list's own actions along the bottom.
+/// Top to bottom, as in classic Winamp: display, position, buttons, then the lists as tabs over one
+/// list area, with the list's own actions along the bottom.
 namespace player
 
 pub const SEEK_H: f32 = 12.0
 pub const BAR_H: f32 = 28.0
 pub const TAB_H: f32 = 22.0
-pub const TAB_W: f32 = 48.0
+pub const TAB_W: f32 = 40.0
 pub const FOOT_H: f32 = 22.0
 pub const FILTER_H: f32 = 24.0
 pub const ROW_H: f32 = 18.0
@@ -52,7 +52,7 @@ fn State.geo_in(s: State, w: f32, h: f32) -> Geo {
 }
 /// The tab under a point, or `NONE`.
 pub fn Geo.tab_at(g: Geo, x: f32, y: f32) -> u64 {
-    if y < g.tab_y || y >= g.list_y || x < 0.0 || x >= TAB_W * 2.0 { return NONE }
-    if x < TAB_W { 0 } else { 1 }
+    if y < g.tab_y || y >= g.list_y || x < 0.0 || x >= TAB_W * PANES.to_f32() { return NONE }
+    std.f32.floor(x / TAB_W).to_u64()
 }
 pub fn Geo.in_list(g: Geo, x: f32, y: f32) -> bool { x >= 0.0 && x < g.w && y >= g.list_y && y < g.h }

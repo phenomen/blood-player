@@ -1,4 +1,4 @@
-/// The one window: display, transport, two playlists as tabs. Black and red, square corners, one font.
+/// The one window: display, transport, playlists as tabs. Black and orange, square corners, one font.
 namespace player
 
 pub const FACE: u8 = 16
@@ -7,9 +7,9 @@ const PAD: f32 = 8.0
 const PT: f32 = 11.0
 
 const BLACK: u32 = 0x000000
-const RED: u32 = 0xFF2020
+const ORANGE: u32 = 0xFF7A00
 const WHITE: u32 = 0xFFFFFF
-const MUTED_RED: u32 = 0xA53838
+const MUTED_ORANGE: u32 = 0x9A4C12
 const MUTED_WHITE: u32 = 0xB6B6B6
 
 fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
@@ -36,6 +36,33 @@ pub fn fit(s: str, n: u64) -> str {
     out
 }
 
+// A title too long for its place waits, scrolls until its end shows, rests, and starts over.
+const ROLL_WAIT_MS: u64 = 2500
+const ROLL_REST_MS: u64 = 1500
+const ROLL_PT_MS: f32 = 0.04
+
+/// How far a text that is `over` points too long has scrolled after `ms`, in whole points.
+pub fn rolled(ms: u64, over: f32) -> f32 {
+    if over <= 0.0 { return 0.0 }
+    let t = ms % (ROLL_WAIT_MS + std.f32.ceil(over / ROLL_PT_MS).to_u64() + ROLL_REST_MS)
+    if t < ROLL_WAIT_MS { return 0.0 }
+    std.f32.min(std.f32.floor((t - ROLL_WAIT_MS).to_f32() * ROLL_PT_MS), over)
+}
+/// Whether the active track's title has to scroll to be read in a width. It stands still while paused.
+fn State.rolls(s: State, text: str, w: f32) -> bool {
+    s.play.gen != 0 && !s.play.paused && std.text.str_width(text) > cells(w, PT)
+}
+/// The active track's title, scrolling inside a box of its own that cuts it off at both ends.
+fn marquee(s: State, mut v: ui.View<Msg>, key: str, text: str, w: f32, h: f32, y: f32, line: f32, color: u32) {
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack(key, ui.Box { w: fixed(w), h: fixed(h), style: clip }) { mut v =>
+        let full = std.f32.ceil(std.text.str_width(text).to_f32() * PT * CELL)
+        let x = rolled(s.now_ms - std.num.min(s.play.since, s.now_ms), full - w)
+        if x == 0.0 { write(mut v, fit(text, cells(w, PT)), 0.0, y, w, line, PT, color, .Left) }
+        else { write(mut v, text, -x, y, full + PAD, line, PT, color, .Left) }
+    }
+}
+
 /// How many bars fit a width; the host sizes the analyzer with this.
 pub fn bar_count(w: f32) -> u64 { std.num.max(std.f32.floor((Geo.of(w, 0.0).viz_w - PAD * 2.0 + 1.0) / 4.0).to_u64(), 1) }
 
@@ -57,7 +84,7 @@ fn word_w(label: str) -> f32 { label.len().to_f32() * PT * CELL + 12.0 }
 fn word(mut v: ui.View<Msg>, key: str, label: str, color: u32, msg: Msg) {
     let style = v.style(ui.Style {
         pad: ui.Insets { left: 6.0, top: 3.0, right: 0.0, bottom: 0.0 }
-        bg: .Some(rgb(BLACK)), hover_bg: .Some(rgb(MUTED_RED)), pressed_bg: .Some(rgb(WHITE))
+        bg: .Some(rgb(BLACK)), hover_bg: .Some(rgb(MUTED_ORANGE)), pressed_bg: .Some(rgb(WHITE))
         color: .Some(rgb(color)), hover_color: .Some(rgb(WHITE)), pressed_color: .Some(rgb(BLACK))
         font: mono(PT)
     })
@@ -68,7 +95,7 @@ fn word(mut v: ui.View<Msg>, key: str, label: str, color: u32, msg: Msg) {
 
 /// A frame that shows only on the control that holds the keyboard.
 fn frame(mut v: ui.View<Msg>) -> ui.StyleId {
-    v.style(ui.Style { border_w: 1.0, border: .Some(ui.Color.clear()), pressed_border: .Some(rgb(RED)) })
+    v.style(ui.Style { border_w: 1.0, border: .Some(ui.Color.clear()), pressed_border: .Some(rgb(ORANGE)) })
 }
 
 fn label(mut v: ui.View<Msg>, key: str, s: str, w: ui.Sizing, h: f32, color: u32) {
@@ -108,14 +135,14 @@ fn visualizer(s: State, mut v: ui.View<Msg>, g: Geo) {
     v.stack("viz", ui.Box { w: fixed(g.viz_w), h: fixed(g.show_h), style }) { mut v =>
         let on = s.play.gen != 0
         let time = if on { clock(s.play.scrub ?? s.play.pos_ms) } else { "0:00" }
-        write(mut v, time, PAD, 4.0, w, 26.0, 22.0, if on && !s.play.paused { RED } else { MUTED_WHITE }, .Left)
+        write(mut v, time, PAD, 4.0, w, 26.0, 22.0, if on && !s.play.paused { ORANGE } else { MUTED_WHITE }, .Left)
         match s.viz.kind {
             .Bars => {
                 for i in 0..s.viz.bars.len() {
                     let x = PAD + i.to_f32() * 4.0
                     let h = std.f32.round(s.viz.bars[i] * tall)
                     let p = std.f32.round(s.viz.peaks[i] * tall)
-                    if h < 1.0 { quad(mut v, x, y0 + tall - 1.0, 3.0, 1.0, MUTED_RED) } else { quad(mut v, x, y0 + tall - h, 3.0, h, RED) }
+                    if h < 1.0 { quad(mut v, x, y0 + tall - 1.0, 3.0, 1.0, MUTED_ORANGE) } else { quad(mut v, x, y0 + tall - h, 3.0, h, ORANGE) }
                     if p > h + 1.0 { quad(mut v, x, y0 + tall - p, 3.0, 1.0, WHITE) }
                 }
             }
@@ -124,7 +151,7 @@ fn visualizer(s: State, mut v: ui.View<Msg>, g: Geo) {
                 let count = w.to_u64()
                 let amp = tall * 0.5 - 1.0
                 let mid = y0 + tall * 0.5
-                let color = if s.viz.live { RED } else { MUTED_RED }
+                let color = if s.viz.live { ORANGE } else { MUTED_ORANGE }
                 let last = s.viz.wave[0]
                 for i in 0..count {
                     let a = i * n / count
@@ -153,10 +180,13 @@ fn now(s: State, mut v: ui.View<Msg>, g: Geo) {
     v.col("now", ui.Box { w: fixed(w), h: .Fill, pad: ui.Insets { left: 0.0, right: 0.0, top: 9.0, bottom: 0.0 } }) { mut v =>
         if !s.notice.is_empty() {
             let lines = wrap(s.notice, n)
-            label(mut v, "notice", fit(lines[0], n), fixed(w), 16.0, RED)
-            label(mut v, "notice2", if lines.len() > 1 { fit(lines[1], n) } else { "" }, fixed(w), 16.0, RED)
+            label(mut v, "notice", fit(lines[0], n), fixed(w), 16.0, ORANGE)
+            label(mut v, "notice2", if lines.len() > 1 { fit(lines[1], n) } else { "" }, fixed(w), 16.0, ORANGE)
         } else {
-            label(mut v, "title", if on { fit(s.play.title, n) } else { "Blood Player" }, fixed(w), 16.0, WHITE)
+            if s.rolls(s.play.title, w) {
+                marquee(s, mut v, "long title", s.play.title, w, 16.0, 0.0, 16.0, WHITE)
+                v.describe(0, s.play.title)
+            } else { label(mut v, "title", if on { fit(s.play.title, n) } else { "Blood Player" }, fixed(w), 16.0, WHITE) }
             let second = if s.play.waiting && on && !s.play.paused && s.play.pos_ms == 0 { "Loading..." } else { fit(s.play.artist, n) }
             label(mut v, "artist", second, fixed(w), 16.0, MUTED_WHITE)
         }
@@ -167,8 +197,8 @@ fn now(s: State, mut v: ui.View<Msg>, g: Geo) {
             let style = frame(mut v)
             v.stack("level", ui.Box { w: fixed(room), h: fixed(18.0), style }) { mut v =>
                 let x = std.f32.round(room * s.volume)
-                quad(mut v, 0.0, 8.0, room, 2.0, MUTED_RED)
-                quad(mut v, 0.0, 8.0, x, 2.0, RED)
+                quad(mut v, 0.0, 8.0, room, 2.0, MUTED_ORANGE)
+                quad(mut v, 0.0, 8.0, x, 2.0, ORANGE)
                 quad(mut v, std.f32.clamp(x - 1.0, 0.0, room - 3.0), 4.0, 3.0, 10.0, WHITE)
             }
             v.on_drag { e =>
@@ -189,11 +219,11 @@ fn seek_bar(s: State, mut v: ui.View<Msg>, g: Geo) {
     let on = s.play.gen != 0 && s.play.dur_ms > 0
     let style = frame(mut v)
     v.stack("seek", ui.Box { h: fixed(SEEK_H), style }) { mut v =>
-        quad(mut v, 0.0, 5.0, g.w, 2.0, MUTED_RED)
+        quad(mut v, 0.0, 5.0, g.w, 2.0, MUTED_ORANGE)
         if on {
             let ms = s.play.scrub ?? s.play.pos_ms
             let x = std.f32.round(std.f32.min(ms.to_f32() / s.play.dur_ms.to_f32(), 1.0) * g.w)
-            quad(mut v, 0.0, 5.0, x, 2.0, RED)
+            quad(mut v, 0.0, 5.0, x, 2.0, ORANGE)
             quad(mut v, std.f32.clamp(x - 1.0, 0.0, g.w - 3.0), 1.0, 3.0, 10.0, WHITE)
         }
     }
@@ -215,8 +245,8 @@ enum Icon { Prev, Play, Pause, Stop, Next, Order, Shuffle }
 /// A square button with a mark built from whole pixels.
 fn icon(mut v: ui.View<Msg>, key: str, name: str, mark: Icon, color: u32, msg: Msg) {
     let style = v.style(ui.Style {
-        bg: .Some(rgb(BLACK)), border_w: 1.0, border: .Some(rgb(MUTED_RED))
-        hover_border: .Some(rgb(MUTED_WHITE)), pressed_border: .Some(rgb(RED))
+        bg: .Some(rgb(BLACK)), border_w: 1.0, border: .Some(rgb(MUTED_ORANGE))
+        hover_border: .Some(rgb(MUTED_WHITE)), pressed_border: .Some(rgb(ORANGE))
     })
     v.stack(key, ui.Box { w: fixed(28.0), h: fixed(20.0), style }) { mut v =>
         let x: f32 = 10.0
@@ -260,12 +290,12 @@ fn transport(s: State, mut v: ui.View<Msg>, g: Geo) {
     v.row("bar", ui.Box { h: fixed(BAR_H), align: .Center, gap: 2.0, pad: ui.Insets { left: PAD, right: PAD, top: 0.0, bottom: 0.0 } }) { mut v =>
         let ink = if on { WHITE } else { MUTED_WHITE }
         icon(mut v, "prev", "Previous", .Prev, ink, Msg.Skip { by: -1 })
-        icon(mut v, "play", "Play", .Play, if on && s.play.paused { WHITE } else { RED }, .Play)
-        icon(mut v, "pause", "Pause", .Pause, if on && s.play.paused { RED } else { ink }, .Toggle)
+        icon(mut v, "play", "Play", .Play, if on && s.play.paused { WHITE } else { ORANGE }, .Play)
+        icon(mut v, "pause", "Pause", .Pause, if on && s.play.paused { ORANGE } else { ink }, .Toggle)
         icon(mut v, "stop", "Stop", .Stop, ink, .Stop)
         icon(mut v, "next", "Next", .Next, ink, Msg.Skip { by: 1 })
         v.spacer("gap", fixed(6.0), .Fill)
-        icon(mut v, "shuffle", if s.shuffle { "Shuffle. Click to play in order." } else { "In order. Click to shuffle." }, if s.shuffle { .Shuffle } else { .Order }, if s.shuffle { RED } else { WHITE }, .Shuffle)
+        icon(mut v, "shuffle", if s.shuffle { "Shuffle. Click to play in order." } else { "In order. Click to shuffle." }, if s.shuffle { .Shuffle } else { .Order }, if s.shuffle { ORANGE } else { WHITE }, .Shuffle)
         v.space()
         label(mut v, "length", if on && s.play.dur_ms > 0 { clock(s.play.dur_ms) } else { "" }, .Hug, 16.0, MUTED_WHITE)
     }
@@ -278,27 +308,27 @@ fn tabs(s: State, mut v: ui.View<Msg>, g: Geo) {
     let into = if g.tab_at(s.hover_x, s.hover_y) != NONE { g.tab_at(s.hover_x, s.hover_y) }
         else if s.drag is .Some(d) && d.live { g.tab_at(d.x, d.y) } else { NONE }
     v.row("tabs", ui.Box { h: fixed(TAB_H), align: .Center }) { mut v =>
-        for p in 0..2 {
+        for p in 0..PANES {
             let here = s.focus == p
             let playing = s.play.gen != 0 && s.play.pane == p
             let style = v.style(ui.Style {
-                border_w: 1.0, border: .Some(if into == p { rgb(RED) } else { ui.Color.clear() })
-                hover_border: .Some(rgb(MUTED_WHITE)), pressed_border: .Some(rgb(RED))
+                border_w: 1.0, border: .Some(if into == p { rgb(ORANGE) } else { ui.Color.clear() })
+                hover_border: .Some(rgb(MUTED_WHITE)), pressed_border: .Some(rgb(ORANGE))
             })
             v.stack_at("tab", p, ui.Box { w: fixed(TAB_W), h: fixed(TAB_H), style }) { mut v =>
-                quad(mut v, 0.0, 0.0, TAB_W, if here { 2.0 } else { 1.0 }, if here { RED } else { MUTED_RED })
-                write(mut v, if p == 0 { "A" } else { "B" }, PAD, 1.0, TAB_W, TAB_H - 1.0, PT, if here || playing { RED } else { MUTED_WHITE }, .Left)
+                quad(mut v, 0.0, 0.0, TAB_W, if here { 2.0 } else { 1.0 }, if here { ORANGE } else { MUTED_ORANGE })
+                write(mut v, pane_name(p), PAD, 1.0, TAB_W, TAB_H - 1.0, PT, if here || playing { ORANGE } else { MUTED_WHITE }, .Left)
                 let n = s.panes[p].tracks.len()
-                if n > 0 { write(mut v, if n < 10000 { "$n" } else { "${n / 1000}k" }, PAD + 11.0, 1.0, TAB_W, TAB_H - 1.0, PT, if here { WHITE } else { MUTED_WHITE }, .Left) }
+                if n > 0 { write(mut v, if n < 1000 { "$n" } else { "${n / 1000}k" }, PAD + 11.0, 1.0, TAB_W, TAB_H - 1.0, PT, if here { WHITE } else { MUTED_WHITE }, .Left) }
             }
             v.on_click(Msg.Tap { then: [Msg.Focus { pane: p }] })
             v.on_key(.Enter, ui.Mods {}, Msg.Focus { pane: p })
             v.on_key(.Space, ui.Mods {}, Msg.Focus { pane: p })
-            v.describe(if here { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "List ${if p == 0 { "A" } else { "B" }}")
+            v.describe(if here { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "List ${pane_name(p)}")
         }
-        let rest = g.w - TAB_W * 2.0
+        let rest = g.w - TAB_W * PANES.to_f32()
         v.stack("about", ui.Box { w: fixed(rest), h: fixed(TAB_H) }) { mut v =>
-            quad(mut v, 0.0, 0.0, rest, 1.0, MUTED_RED)
+            quad(mut v, 0.0, 0.0, rest, 1.0, MUTED_ORANGE)
             write(mut v, fit(about(s, s.focus), cells(rest - PAD * 2.0, PT)), PAD, 1.0, rest - PAD * 2.0, TAB_H - 1.0, PT, MUTED_WHITE, .Right)
         }
     }
@@ -313,7 +343,7 @@ fn about(s: State, p: u64) -> str {
             if total > 0 { clock(total) } else { "" }
         }
         .Servers => "SERVERS"
-        .Login => "ADD JELLYFIN SERVER"
+        .Login => "JELLYFIN"
         .Albums => {
             let ix = s.server_ix(s.panes[p].server)
             if ix == NONE { "" } else { s.servers[ix].name.clone() }
@@ -335,7 +365,7 @@ fn pane(s: State, mut v: ui.View<Msg>, g: Geo, p: u64) {
 
 /// ffmpeg is missing. Says so, and gives this system's way to get it.
 fn offer(s: State, mut v: ui.View<Msg>, g: Geo) {
-    let line = v.style(ui.Style { bg: .Some(rgb(MUTED_RED)) })
+    let line = v.style(ui.Style { bg: .Some(rgb(MUTED_ORANGE)) })
     let room = g.w - PAD - 2.0
     let bar = ui.Box { h: fixed(STRIP_ROW), align: .Center, pad: ui.Insets { left: PAD, right: 2.0, top: 0.0, bottom: 0.0 } }
     v.rect("offer line", ui.Box { h: fixed(1.0), style: line })
@@ -355,14 +385,14 @@ fn offer(s: State, mut v: ui.View<Msg>, g: Geo) {
         let taken = word_w("LATER") + (if act == "" { 0.0 } else { word_w(act) })
         label(mut v, "how", fit(text, cells(room - taken, PT)), .Hug, 16.0, WHITE)
         v.space()
-        if s.helper.installer { word(mut v, "install", act, RED, .Install) } else if typed { word(mut v, "copy", act, RED, .CopyCommand) }
+        if s.helper.installer { word(mut v, "install", act, ORANGE, .Install) } else if typed { word(mut v, "copy", act, ORANGE, .CopyCommand) }
         word(mut v, "later", "LATER", MUTED_WHITE, .Later)
     }
 }
 
 /// What can be done with the open list.
 fn foot(s: State, mut v: ui.View<Msg>, p: u64) {
-    let line = v.style(ui.Style { bg: .Some(rgb(MUTED_RED)) })
+    let line = v.style(ui.Style { bg: .Some(rgb(MUTED_ORANGE)) })
     v.rect("line", ui.Box { h: fixed(1.0), style: line })
     v.row("foot", ui.Box { h: fixed(FOOT_H - 1.0), align: .Center, pad: ui.Insets { left: 2.0, right: 2.0, top: 0.0, bottom: 0.0 } }) { mut v =>
         match s.panes[p].panel {
@@ -372,7 +402,7 @@ fn foot(s: State, mut v: ui.View<Msg>, p: u64) {
                 word(mut v, "server", "SERVER", WHITE, Msg.Browse { pane: p })
                 v.space()
                 if !s.panes[p].tracks.is_empty() { word(mut v, "clear", "CLEAR", MUTED_WHITE, Msg.Clear { pane: p }) }
-                else if !s.panes[p].undo.is_empty() { word(mut v, "clear", "UNDO", RED, Msg.Clear { pane: p }) }
+                else if !s.panes[p].undo.is_empty() { word(mut v, "clear", "UNDO", ORANGE, Msg.Clear { pane: p }) }
             }
             .Servers => {
                 word(mut v, "add", "ADD", WHITE, Msg.AddServer { pane: p })
@@ -380,7 +410,7 @@ fn foot(s: State, mut v: ui.View<Msg>, p: u64) {
                 word(mut v, "back", "BACK", MUTED_WHITE, Msg.Back { pane: p })
             }
             .Login => {
-                word(mut v, "connect", if s.panes[p].busy { "WAIT" } else { "CONNECT" }, RED, Msg.Connect { pane: p })
+                word(mut v, "connect", if s.panes[p].busy { "WAIT" } else { "CONNECT" }, ORANGE, Msg.Connect { pane: p })
                 v.space()
                 word(mut v, "back", "BACK", MUTED_WHITE, Msg.Back { pane: p })
             }
@@ -407,17 +437,27 @@ fn list(s: State, mut v: ui.View<Msg>, g: Geo, p: u64) {
         let number_w = std.f32.ceil(("${count}".len().to_f32() + 1.0) * PT * CELL)
         for i in first..last { row(s, mut v, p, i, i.to_f32() * ROW_H - top, w, number_w) }
         if count == 0 { hint(s, mut v, p, w, h) }
-        else if !s.panes[p].error.is_empty() { quad(mut v, 0.0, h - ROW_H, w, ROW_H, BLACK); write(mut v, fit(s.panes[p].error, cells(w - PAD * 2.0, PT)), PAD, h - ROW_H, w - PAD * 2.0, ROW_H, PT, RED, .Left) }
+        else if !s.panes[p].error.is_empty() { quad(mut v, 0.0, h - ROW_H, w, ROW_H, BLACK); write(mut v, fit(s.panes[p].error, cells(w - PAD * 2.0, PT)), PAD, h - ROW_H, w - PAD * 2.0, ROW_H, PT, ORANGE, .Left) }
         if max > 0.0 {
             let tall = std.f32.max(h * h / (h + max), 16.0)
-            quad(mut v, w - 4.0, (h - tall) * top / max, 4.0, tall, MUTED_RED)
+            quad(mut v, w - 4.0, (h - tall) * top / max, 4.0, tall, MUTED_ORANGE)
         }
         if s.drag is .Some(d) && d.live && g.in_list(d.x, d.y) && panel == .Tracks {
             let gap = s.row_gap(g, p, d.y).to_f32() * ROW_H - top
-            quad(mut v, 0.0, std.f32.clamp(gap - 1.0, 0.0, h - 2.0), w, 2.0, RED)
+            quad(mut v, 0.0, std.f32.clamp(gap - 1.0, 0.0, h - 2.0), w, 2.0, ORANGE)
         }
         if over {
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w, h }, fill: ui.Color.clear(), border_w: 1.0, border_color: rgb(RED) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w, h }, fill: ui.Color.clear(), border_w: 1.0, border_color: rgb(ORANGE) })
+        }
+        // A box of its own has to come after everything painted here.
+        if panel == .Tracks && s.play.pane == p && s.play.at >= first && s.play.at < last && s.is_active(p, s.play.at) {
+            let name = row_name(s, p, s.play.at)
+            let title_w = title_room(s, p, s.play.at, w, number_w)
+            if s.rolls(name, title_w) {
+                v.row("long row", ui.Box { w: fixed(w), h: fixed(h), pad: ui.Insets { left: PAD + number_w + PAD, right: 0.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+                    marquee(s, mut v, "name", name, title_w, h, s.play.at.to_f32() * ROW_H - top, ROW_H, if s.panes[p].sel == s.play.at { WHITE } else { ORANGE })
+                }
+            }
         }
     }
     v.describe(0, match panel { .Tracks => "Tracks", .Servers => "Servers", _ => "Albums" })
@@ -444,7 +484,7 @@ fn list(s: State, mut v: ui.View<Msg>, g: Geo, p: u64) {
 fn hint(s: State, mut v: ui.View<Msg>, p: u64, w: f32, h: f32) {
     let text = ""
     let color = MUTED_WHITE
-    if !s.panes[p].error.is_empty() { text = s.panes[p].error.clone(); color = RED }
+    if !s.panes[p].error.is_empty() { text = s.panes[p].error.clone(); color = ORANGE }
     else if s.panes[p].busy { text = "Loading..." }
     else {
         text = match s.panes[p].panel {
@@ -458,27 +498,40 @@ fn hint(s: State, mut v: ui.View<Msg>, p: u64, w: f32, h: f32) {
     for i in 0..lines.len() { write(mut v, lines[i], PAD, y + i.to_f32() * 16.0, w - PAD * 2.0, 16.0, PT, color, .Center) }
 }
 
+fn State.is_active(s: State, p: u64, i: u64) -> bool { s.play.gen != 0 && s.panes[p].tracks[i].id == s.play.track }
+fn row_name(s: State, p: u64, i: u64) -> str {
+    let t = s.panes[p].tracks[i]
+    if t.artist.is_empty() { t.title.clone() } else { "${t.artist} - ${t.title}" }
+}
+/// What a row says at its right end.
+fn row_time(s: State, p: u64, i: u64) -> str {
+    let t = s.panes[p].tracks[i]
+    if t.failed { "ERROR" } else if t.dur_ms > 0 { clock(t.dur_ms) } else { "" }
+}
+/// Number and duration have their own columns, even with a long title or fallback font. The title gets the rest.
+fn title_room(s: State, p: u64, i: u64, w: f32, number_w: f32) -> f32 {
+    w - PAD * 4.0 - number_w - std.f32.ceil(std.num.max(row_time(s, p, i).len(), 4).to_f32() * PT * CELL)
+}
+
 fn row(s: State, mut v: ui.View<Msg>, p: u64, i: u64, y: f32, w: f32, number_w: f32) {
     let inner = w - PAD * 2.0
     let pane = s.panes[p].panel
     let selected = if pane == .Tracks { s.panes[p].sel == i } else { s.panes[p].pick == i }
-    if selected { quad(mut v, 0.0, y, w, ROW_H, MUTED_RED) }
+    if selected { quad(mut v, 0.0, y, w, ROW_H, MUTED_ORANGE) }
     // Only white ink on the selected row. Keep playback visible even when selected.
     let secondary = if selected { WHITE } else { MUTED_WHITE }
-    let signal = if selected { WHITE } else { RED }
+    let signal = if selected { WHITE } else { ORANGE }
     match pane {
         .Tracks => {
-            let t = s.panes[p].tracks[i]
-            let playing = s.play.gen != 0 && t.id == s.play.track
-            let failed = t.failed
-            let time = if failed { "ERROR" } else if t.dur_ms > 0 { clock(t.dur_ms) } else { "" }
-            let name = if t.artist.is_empty() { t.title.clone() } else { "${t.artist} - ${t.title}" }
-            // Number and duration have their own columns, even with a long title or fallback font.
-            let time_w = std.f32.ceil(std.num.max(time.len(), 4).to_f32() * PT * CELL)
-            let title_w = inner - number_w - time_w - PAD * 2.0
+            let playing = s.is_active(p, i)
+            let failed = s.panes[p].tracks[i].failed
+            let time = row_time(s, p, i)
+            let name = row_name(s, p, i)
+            let title_w = title_room(s, p, i, w, number_w)
             if playing { wedge(mut v, 2.0, y + 5.0, false, signal) }
             write(mut v, "${i + 1}.", PAD, y, number_w, ROW_H, PT, if playing { signal } else { secondary }, .Right)
-            write(mut v, fit(name, cells(title_w, PT)), PAD + number_w + PAD, y, title_w, ROW_H, PT, if playing { signal } else if failed { secondary } else { WHITE }, .Left)
+            // `list` draws the active track's name when it has to scroll.
+            if !playing || !s.rolls(name, title_w) { write(mut v, fit(name, cells(title_w, PT)), PAD + number_w + PAD, y, title_w, ROW_H, PT, if playing { signal } else if failed { secondary } else { WHITE }, .Left) }
             write(mut v, time, PAD, y, inner, ROW_H, PT, if playing || failed { signal } else { secondary }, .Right)
         }
         .Servers => {
@@ -507,11 +560,11 @@ fn row(s: State, mut v: ui.View<Msg>, p: u64, i: u64, y: f32, w: f32, number_w: 
 fn field_style(mut v: ui.View<Msg>, ink: u32) -> ui.StyleId {
     v.style(ui.Style {
         pad: ui.Insets { left: 6.0, right: 6.0, top: 3.0, bottom: 3.0 }
-        bg: .Some(rgb(BLACK)), border_w: 1.0, border: .Some(rgb(MUTED_RED))
-        hover_border: .Some(rgb(MUTED_WHITE)), pressed_border: .Some(rgb(RED))
-        color: .Some(rgb(ink)), caret_ink: .Some(rgb(RED)), font: mono(PT)
+        bg: .Some(rgb(BLACK)), border_w: 1.0, border: .Some(rgb(MUTED_ORANGE))
+        hover_border: .Some(rgb(MUTED_WHITE)), pressed_border: .Some(rgb(ORANGE))
+        color: .Some(rgb(ink)), caret_ink: .Some(rgb(ORANGE)), font: mono(PT)
         // Keep hidden password glyphs on black even during text selection.
-        selection_bg: .Some(rgb(if ink == BLACK { BLACK } else { MUTED_RED }))
+        selection_bg: .Some(rgb(if ink == BLACK { BLACK } else { MUTED_ORANGE }))
     })
 }
 
@@ -561,7 +614,7 @@ fn login(s: State, mut v: ui.View<Msg>, g: Geo, p: u64) {
         if !s.panes[p].error.is_empty() {
             let lines = wrap(s.panes[p].error, cells(g.w - PAD * 2.0, PT))
             v.stack("error", ui.Box { h: fixed(lines.len().to_f32() * 16.0) }) { mut v =>
-                for i in 0..lines.len() { write(mut v, lines[i], 0.0, i.to_f32() * 16.0, g.w - PAD * 2.0, 16.0, PT, RED, .Left) }
+                for i in 0..lines.len() { write(mut v, lines[i], 0.0, i.to_f32() * 16.0, g.w - PAD * 2.0, 16.0, PT, ORANGE, .Left) }
             }
         }
     }
@@ -589,14 +642,14 @@ fn keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Delete, none, .Remove)
     v.key(.Home, none, Msg.Step { by: -1000000000 })
     v.key(.End, none, Msg.Step { by: 1000000000 })
-    v.key(.Left, none, Msg.Focus { pane: 0 })
-    v.key(.Right, none, Msg.Focus { pane: 1 })
+    v.key(.Left, none, Msg.Focus { pane: if s.focus > 0 { s.focus - 1 } else { 0 } })
+    v.key(.Right, none, Msg.Focus { pane: std.num.min(s.focus + 1, PANES - 1) })
     v.key(.Up, ui.Mods { opt: true }, Msg.Reorder { by: -1 })
     v.key(.Down, ui.Mods { opt: true }, Msg.Reorder { by: 1 })
     v.key(.Left, ctrl, Msg.Nudge { ms: -10000 })
     v.key(.Right, ctrl, Msg.Nudge { ms: 10000 })
-    v.key(ch('1'), none, Msg.Focus { pane: 0 })
-    v.key(ch('2'), none, Msg.Focus { pane: 1 })
+    let one: u8 = '1'
+    for p in 0..PANES { v.key(ch(one + p.to_u8()), none, Msg.Focus { pane: p }) }
     v.key(ch('s'), none, .Stop)
     v.key(ch('m'), none, .SendOver)
     v.key(ch('v'), none, .Viz)

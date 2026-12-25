@@ -30,7 +30,8 @@ Local folders and a Jellyfin server play side by side in two plain playlists, wi
 
 ## Capabilities and Constraints
 
-- **Playlists:** two, A and B, shown as tabs in a compact window laid out like Winamp.
+- **Playlists:** five, A to E, shown as tabs in a compact window laid out like Winamp. One track plays at a time, whichever
+  list it is in.
 - **Order:** a button switches between playing in order and shuffling. Either way each track plays once. When all have
   played, the playlist repeats by itself. Picking a track by hand gives every track its turn again.
 - **Formats:** MP3, FLAC, WAV and Ogg Vorbis are built in. Other formats need ffmpeg on Windows and Linux. The browser
@@ -42,7 +43,7 @@ Local folders and a Jellyfin server play side by side in two plain playlists, wi
 ## Brand Commitments
 
 - The name is Blood Player.
-- Black and red, square corners, Geist Mono. [DESIGN.md](DESIGN.md) says how they are used.
+- Black and orange, square corners, Geist Mono. [DESIGN.md](DESIGN.md) says how they are used.
 
 ## Evidence on Hand
 
@@ -53,5 +54,5 @@ Local folders and a Jellyfin server play side by side in two plain playlists, wi
 
 1. **A player, not a library.** Nothing to import, scan, tag or organize.
 2. **Small on purpose.** A new feature has to fit the compact window.
-3. **Folders and servers are equals.** Both feed the same two playlists.
+3. **Folders and servers are equals.** Both feed the same five playlists.
 4. **The music keeps going.** Lists repeat, and a track that fails is skipped.

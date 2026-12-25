@@ -20,6 +20,9 @@ pub struct Saved {
     pub servers: Vec<Server> = []
     pub a: Vec<SavedTrack> = []
     pub b: Vec<SavedTrack> = []
+    pub c: Vec<SavedTrack> = []
+    pub d: Vec<SavedTrack> = []
+    pub e: Vec<SavedTrack> = []
 }
 
 fn State.saved_pane(s: State, p: u64) -> Vec<SavedTrack> {
@@ -38,11 +41,11 @@ pub fn State.to_saved(s: State) -> str {
     }
     std.json.encode(Saved {
         device: s.device.clone(), volume: s.volume.to_f64(), wave: s.viz.kind == .Wave, shuffle: s.shuffle, servers
-        a: s.saved_pane(0), b: s.saved_pane(1)
+        a: s.saved_pane(0), b: s.saved_pane(1), c: s.saved_pane(2), d: s.saved_pane(3), e: s.saved_pane(4)
     })
 }
 
-/// Restores settings and both playlists. Returns false when the text is not a settings file.
+/// Restores settings and playlists. Returns false when the text is not a settings file.
 pub fn State.restore(mut s: State, text: str) -> bool {
     let v = std.json.decode<Saved>(text) catch { std.json.Bad { .. } => return false }
     s.device = v.device.clone()
@@ -52,8 +55,14 @@ pub fn State.restore(mut s: State, text: str) -> bool {
     s.servers = std.mem.take(mut v.servers)
     let a = std.mem.take(mut v.a)
     let b = std.mem.take(mut v.b)
+    let c = std.mem.take(mut v.c)
+    let d = std.mem.take(mut v.d)
+    let e = std.mem.take(mut v.e)
     s.fill(0, a)
     s.fill(1, b)
+    s.fill(2, c)
+    s.fill(3, d)
+    s.fill(4, e)
     s.probe_more()
     true
 }

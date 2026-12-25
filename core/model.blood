@@ -3,6 +3,8 @@
 namespace player
 
 pub const NONE: u64 = std.u64.MAX
+/// How many playlists there are, named A, B, C and so on.
+pub const PANES: u64 = 5
 pub const MAX_PROBES: u64 = 64
 /// How far back Back can go when shuffling.
 const MAX_TRAIL: u64 = 1000
@@ -84,6 +86,8 @@ pub struct Play {
     pub title: str = ""
     pub artist: str = ""
     pub dur_ms: u64 = 0
+    /// When this title came up or went on after a pause. A long one scrolls from here.
+    pub since: u64 = 0
 }
 
 /// Work for the host, in order.
@@ -207,7 +211,7 @@ pub struct State {
 }
 
 pub fn State.new() -> State {
-    State { panes: [Pane {}, Pane {}], viz: player.viz.Analyzer.new() }
+    State { panes: [Pane {}, Pane {}, Pane {}, Pane {}, Pane {}], viz: player.viz.Analyzer.new() }
 }
 
 pub fn State.say(mut s: State, move text: str) {
@@ -217,13 +221,15 @@ pub fn State.say(mut s: State, move text: str) {
 
 /// (pane, row) of a track, wherever it moved.
 pub fn State.find(s: State, id: u64) -> Option<(u64, u64)> {
-    for p in 0..2 {
+    for p in 0..PANES {
         for i in 0..s.panes[p].tracks.len() {
             if s.panes[p].tracks[i].id == id { return .Some((p, i)) }
         }
     }
     .None
 }
+
+pub fn pane_name(p: u64) -> str { "ABCDE"[p..p + 1].clone() }
 
 pub fn State.server_ix(s: State, key: str) -> u64 {
     for i in 0..s.servers.len() {

@@ -1,0 +1,94 @@
+name: Release
+
+# Pushing a version tag builds all three and publishes them. A run started by hand only builds.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The older Ubuntu keeps the glibc requirement low.
+          - target: linux
+            os: ubuntu-24.04
+            llvm: 19
+            packages: libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev libcurl4-openssl-dev
+            artifact: dist/blood-player-linux-x86_64.tar.gz
+            package: tar -C dist/linux -czf dist/blood-player-linux-x86_64.tar.gz blood-player libwgpu_native.so
+          # Cross-built, see tools/cc-windows.sh.
+          - target: windows
+            os: ubuntu-24.04
+            llvm: 19
+            artifact: dist/windows/blood-player.exe
+          # wasm-ld before 21 leaves half-float helpers undefined.
+          - target: web
+            os: ubuntu-26.04
+            llvm: 21
+            artifact: dist/blood-player-web.zip
+            package: cd dist/web && zip -qr ../blood-player-web.zip .
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Clang and libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-${{ matrix.llvm }} lld-${{ matrix.llvm }} ${{ matrix.packages }}
+          echo "/usr/lib/llvm-${{ matrix.llvm }}/bin" >> "$GITHUB_PATH"
+
+      - name: Install Blood
+        run: |
+          version=$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' workspace.blood)
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Test
+        if: matrix.target == 'linux'
+        run: blood test core
+
+      - name: Build
+        run: tools/build-${{ matrix.target }}.sh
+
+      - name: Package
+        if: matrix.package
+        run: ${{ matrix.package }}
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ matrix.artifact }}
+          archive: false # already one file, which also names the artifact
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+          skip-decompress: true
+
+      - name: Publish
+        working-directory: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+          blood-player-linux-x86_64.tar.gz blood-player.exe blood-player-web.zip

@@ -9,18 +9,18 @@
 <link rel="preload" href="GeistMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
 <style>
   @font-face { font-family: "Geist Mono"; src: url(GeistMono-Regular.woff2) format("woff2"); font-display: block }
-  :root { --black: #000; --white: #fff; --red: #ff2020; --muted-red: #a53838; --muted-white: #b6b6b6 }
+  :root { --black: #000; --white: #fff; --orange: #ff7a00; --muted-orange: #9a4c12; --muted-white: #b6b6b6 }
   * { box-sizing: border-box }
   html, body { height: 100% }
-  body { margin: 0; display: grid; place-items: center; background: var(--black); color: var(--red); font: 11px "Geist Mono", monospace; overflow: hidden }
-  #surface { position: relative; width: 100%; height: 100%; max-width: 400px; max-height: 560px; overflow: hidden; user-select: none; touch-action: none; outline: 1px solid var(--muted-red) }
+  body { margin: 0; display: grid; place-items: center; background: var(--black); color: var(--orange); font: 11px "Geist Mono", monospace; overflow: hidden }
+  #surface { position: relative; width: 100%; height: 100%; max-width: 400px; max-height: 560px; overflow: hidden; user-select: none; touch-action: none; outline: 1px solid var(--muted-orange) }
   @media (max-width: 400px), (max-height: 420px) { #surface { max-width: none; max-height: none; outline: none } }
-  #surface:focus { outline-color: var(--muted-red) }
-  :is(#access, #access-overlay) input { padding: 0 6px; border-radius: 0; font: 11px "Geist Mono", monospace; color: var(--white); caret-color: var(--red) }
+  #surface:focus { outline-color: var(--muted-orange) }
+  :is(#access, #access-overlay) input { padding: 0 6px; border-radius: 0; font: 11px "Geist Mono", monospace; color: var(--white); caret-color: var(--orange) }
   :is(#access, #access-overlay) button { border-radius: 0 }
-  :is(#access, #access-overlay) :is(button, input):focus-visible { outline: 1px solid var(--red); outline-offset: -1px; border-radius: 0 }
+  :is(#access, #access-overlay) :is(button, input):focus-visible { outline: 1px solid var(--orange); outline-offset: -1px; border-radius: 0 }
   ::placeholder { color: var(--muted-white); opacity: 1 }
-  ::selection { background: var(--muted-red); color: var(--white) }
+  ::selection { background: var(--muted-orange); color: var(--white) }
   #error { position: absolute; padding: 16px; max-width: 400px; overflow-wrap: anywhere }
 </style>
 <div id="surface" data-manual="1" role="application" aria-label="Blood Player">

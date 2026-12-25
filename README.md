@@ -2,16 +2,18 @@
 
 A small, fast music player for Windows, Linux (Wayland) and the browser, written in [Blood](https://github.com/anomalyco/blood).
 
-Two playlists, no library. Open or drop files and folders, or play from a Jellyfin server.
+Five playlists, no library. Open or drop files and folders, or play from a Jellyfin server.
 
 ## Use
 
-- Use **FILE** or **FOLDER** at the bottom, or drop files and folders onto the window. Drop on tab A or B to choose a list.
+- Use **FILE** or **FOLDER** at the bottom, or drop files and folders onto the window. Drop on a tab, A to E, to choose a list.
 - **SERVER** signs in to a Jellyfin server and remembers it.
 - The button after Next switches between playing in order and shuffling. Either way every track plays once, then the
   list starts over. Picking a track yourself gives every track its turn again.
+- One track plays at a time. Starting one in another list stops the first.
+- A title too long for its place scrolls while its track plays.
 - Click the visualizer to switch between bars and waveform.
-- Drag rows to reorder them, or onto the other tab to move them.
+- Drag rows to reorder them, or onto another tab to move them.
 - From a shell: `blood-player song.flac ~/Music/Album`
 
 | Key | Does |
@@ -21,8 +23,8 @@ Two playlists, no library. Open or drop files and folders, or play from a Jellyf
 | Up, Down, Page Up, Page Down, Home, End | move in the list |
 | Enter, Delete | play, remove |
 | Alt+Up, Alt+Down | move the track |
-| Left, Right, 1, 2 | switch playlist |
-| M | send the track to the other playlist |
+| Left, Right, 1 to 5 | switch playlist |
+| M | send the track to the next playlist |
 | Ctrl+Left, Ctrl+Right | back or forward 10 s |
 | -, = | volume |
 | V | visualizer |
@@ -47,8 +49,8 @@ LATER hides the offer until the next start. Packages of the player for a distrib
 
 ## Build
 
-Needs Linux with Blood 0.0.22 in `~/.blood`, Clang 19 or newer, and the development files for wayland, xkbcommon,
-freetype, harfbuzz, fontconfig, dbus and libcurl.
+Needs Linux with Blood 0.0.22 in `~/.blood`, Clang 19 or newer (the web build needs LLVM 21 or newer), and the
+development files for wayland, xkbcommon, xcb, freetype, harfbuzz, fontconfig, dbus and libcurl.
 
 ```sh
 tools/setup.sh            # wgpu-native and lld into .deps; add "windows" to cross-build for Windows
@@ -57,6 +59,9 @@ tools/build-windows.sh    # dist/windows/blood-player.exe
 tools/build-web.sh        # dist/web, serve it with any static file server
 blood test core
 ```
+
+Pushing a version tag, such as `git tag v0.1.0 && git push origin v0.1.0`, makes GitHub Actions build all three and
+publish them as a release ([release.yml](.github/workflows/release.yml)). Other pushes build nothing.
 
 On Windows itself, `blood build app.main -o blood-player.exe` should work with Clang, the MSVC Build Tools and the
 Windows SDK. That route has not been tried.

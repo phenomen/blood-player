@@ -26,6 +26,7 @@ pub enum Msg {
     Reorder { by: i64 }
     Enter
     Remove
+    /// Moves the selected track to the next playlist, and from the last to the first.
     SendOver
     Files { pane: u64 }
     Folder { pane: u64 }
@@ -162,7 +163,7 @@ pub fn State.play_id(mut s: State, id: u64) {
     s.last = 0
     let dur_ms = s.panes[p].tracks[i].dur_ms
     let vol = s.volume
-    s.play = Play { gen, track: id, at: i, pane: p, dur_ms, waiting: true, seek_seq: s.play.seek_seq, seek_done: s.play.seek_seq }
+    s.play = Play { gen, track: id, at: i, pane: p, dur_ms, waiting: true, since: s.now_ms, seek_seq: s.play.seek_seq, seek_done: s.play.seek_seq }
     s.play.title = s.panes[p].tracks[i].title.clone()
     s.play.artist = s.panes[p].tracks[i].artist.clone()
     s.cmds.push(.Volume { v: vol.to_f64() })
@@ -172,7 +173,7 @@ pub fn State.play_id(mut s: State, id: u64) {
 
 /// A track the user picked by hand: every track gets its turn again.
 fn State.choose(mut s: State, id: u64) {
-    for p in 0..2 { s.start_over(p) }
+    for p in 0..PANES { s.start_over(p) }
     s.play_id(id)
 }
 fn State.start_over(mut s: State, p: u64) {
@@ -196,13 +197,14 @@ pub fn State.stop(mut s: State) {
 fn State.toggle(mut s: State) {
     if s.play.gen != 0 {
         s.play.paused = !s.play.paused
+        s.play.since = s.now_ms
         s.cmds.push(.Pause { on: s.play.paused })
         return
     }
     if s.last != 0 && s.find(s.last) is .Some(_) { s.play_id(s.last); return }
     // Nothing loaded: start the selected track, or the first one there is.
-    for k in 0..2 {
-        let p = (s.focus + k) % 2
+    for k in 0..PANES {
+        let p = (s.focus + k) % PANES
         let n = s.panes[p].tracks.len()
         if n == 0 { continue }
         let i = if s.panes[p].sel < n { s.panes[p].sel } else if s.shuffle { s.random(n) } else { 0 }
@@ -401,6 +403,7 @@ pub fn State.on_audio(mut s: State, move a: Audio) -> bool {
         s.play.next = 0
         s.play.next_gen = 0
         s.play.scrub = .None
+        s.play.since = s.now_ms
         if s.find(s.play.track) is .Some((p, i)) {
             s.play.title = s.panes[p].tracks[i].title.clone()
             s.play.artist = s.panes[p].tracks[i].artist.clone()
@@ -486,7 +489,8 @@ fn State.send_over(mut s: State) {
     let p = s.focus
     let i = s.panes[p].sel
     if s.panes[p].panel != .Tracks || i >= s.panes[p].tracks.len() { return }
-    s.move_track(p, i, 1 - p, s.panes[1 - p].tracks.len())
+    let to = (p + 1) % PANES
+    s.move_track(p, i, to, s.panes[to].tracks.len())
     let n = s.panes[p].tracks.len()
     s.panes[p].sel = if n == 0 { NONE } else { std.num.min(i, n - 1) }
 }
@@ -813,6 +817,7 @@ pub fn State.on_read(mut s: State, id: u64, size: u64, off: u64, move data: Vec<
         if !m.artist.is_empty() { s.panes[p].tracks[i].artist = m.artist.clone() }
         if m.dur_ms > 0 { s.panes[p].tracks[i].dur_ms = m.dur_ms }
         if id == s.play.track && s.play.gen != 0 {
+            if s.play.title != s.panes[p].tracks[i].title { s.play.since = s.now_ms }
             s.play.title = s.panes[p].tracks[i].title.clone()
             s.play.artist = s.panes[p].tracks[i].artist.clone()
             s.play.dur_ms = s.panes[p].tracks[i].dur_ms
