@@ -14,7 +14,7 @@ Linux (Wayland only) and as a WebAssembly page. It follows no operating system's
 People who keep music in folders or on a Jellyfin server and want a player, not a library. It sits in a corner of the
 screen while they do something else.
 
-Game masters who play music at a tabletop game, and their players, who listen to it from their own computers.
+Hosts who play music for a group, and clients who listen to it from their own computers.
 
 ## Product Purpose
 
@@ -38,8 +38,8 @@ Local folders and a Jellyfin server play side by side in two plain playlists, wi
   hand gives every track its turn again.
 - **Loop:** the next button chooses what happens after the last track: the playlist again (the default), or silence. Its
   third setting repeats one track.
-- **Streaming (Windows and Linux):** a GM hosts on port 31005, players connect with an address and a code. A track starts
-  when all players have downloaded it, or when the GM presses Play. A connected player has the volume and DISCONNECT,
+- **Streaming (Windows and Linux):** a host streams on port 31005, clients connect with an address and a code. A track starts
+  when all clients have downloaded it, or when the host presses Play. A connected client has the volume and DISCONNECT,
   nothing else.
 - **Formats:** MP3, FLAC, WAV, AIFF and Ogg Vorbis on Windows and Linux. The browser version plays what the browser can.
   Tracks in other formats say UNSUPPORTED in the playlist and are skipped.

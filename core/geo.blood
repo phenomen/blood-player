@@ -13,8 +13,8 @@ pub const FILTER_H: f32 = 24.0
 pub const ROW_H: f32 = 18.0
 // Three fields, two lines of feedback and four 4px gaps. The stream page fits the same height.
 const LOGIN_H: f32 = 114.0
-// Two lines. The volume is all a guest has, so its display stays.
-const GUEST_H: f32 = 34.0
+// Two lines. The volume is all a client has, so its display stays.
+const CLIENT_H: f32 = 34.0
 
 @derive(Copy)
 pub struct Geo {
@@ -40,7 +40,7 @@ fn State.geo_in(s: State, w: f32, h: f32) -> Geo {
     let g = Geo.of(w, h)
     // Keep the form or at least one complete row usable in short windows.
     let panel = s.page(s.focus)
-    let needed = if s.locked() { GUEST_H } else if panel is .Login | .Stream { LOGIN_H } else { ROW_H }
+    let needed = if s.locked() { CLIENT_H } else if panel is .Login | .Stream { LOGIN_H } else { ROW_H }
     if g.list_h(panel) < needed {
         g.show_h = 0.0
         g.tab_y = if h - FOOT_H - TAB_H - BAR_H >= needed { BAR_H } else { 0.0 }

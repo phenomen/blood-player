@@ -248,7 +248,7 @@ fn now(s: State, mut v: ui.View<Msg>, g: Geo) {
     }
 }
 
-fn waiting_for(n: u64) -> str { if n == 1 { "Waiting for 1 player..." } else { "Waiting for $n players..." } }
+fn waiting_for(n: u64) -> str { if n == 1 { "Waiting for 1 client..." } else { "Waiting for $n clients..." } }
 
 fn seek_bar(s: State, mut v: ui.View<Msg>, g: Geo) {
     let on = s.play.gen != 0 && s.play.dur_ms > 0
@@ -278,7 +278,7 @@ fn seek_bar(s: State, mut v: ui.View<Msg>, g: Geo) {
 @derive(Copy, Eq)
 enum Icon { Prev, Play, Pause, Stop, Next, Order, Shuffle, Once, Loop, LoopOne }
 
-/// A bare mark built from whole pixels. Its key shows only under the pointer, and not at all for a guest.
+/// A bare mark built from whole pixels. Its key shows only under the pointer, and not at all for a client.
 fn icon(s: State, mut v: ui.View<Msg>, key: str, name: str, mark: Icon, ink: u32, msg: Msg) {
     let off = s.locked()
     let color = if off { LINE } else { ink }
@@ -462,7 +462,7 @@ fn foot(s: State, mut v: ui.View<Msg>, p: u64) {
                         if s.stream.port == .Open { stamp(mut v, "copy", "COPY", .CopyAddress) }
                         word(mut v, "end", "STOP", WHITE, .HostEnd)
                     }
-                    .Guest => word(mut v, "leave", "DISCONNECT", WHITE, .Leave)
+                    .Client => word(mut v, "leave", "DISCONNECT", WHITE, .Leave)
                 }
                 v.space()
                 if !s.locked() { word(mut v, "back", "BACK", GREY, Msg.Back { pane: p }) }
@@ -563,7 +563,7 @@ fn title_room(s: State, p: u64, i: u64, w: f32, number_w: f32) -> f32 {
     w - PAD * 4.0 - number_w - std.f32.ceil(std.num.max(row_time(s, p, i).len(), 4).to_f32() * PT * CELL) - marks
 }
 
-// The guests, a square each: filled once it has the current track. Too many for that are counted instead.
+// The clients, a square each: filled once it has the current track. Too many for that are counted instead.
 const MARK: f32 = 5.0
 const MARK_STEP: f32 = 7.0
 const MAX_MARKS: u64 = 12
@@ -712,9 +712,9 @@ fn stream(s: State, mut v: ui.View<Msg>, g: Geo) {
                 let style = field_style(mut v, if s.stream.join.is_empty() { GROUND } else { WHITE })
                 v.row("r1", ui.Box { w: fixed(left + field_w), h: fixed(22.0), align: .Center }) { mut v =>
                     label(mut v, "l1", "Address", fixed(left), 16.0, GREY)
-                    v.field("join", "Address from the GM", s.stream.join, ui.FieldSpec { w: fixed(field_w), h: fixed(22.0), font: .Some(mono(PT)), style }) { move text => Msg.JoinAt { text } }
+                    v.field("join", "Address from the host", s.stream.join, ui.FieldSpec { w: fixed(field_w), h: fixed(22.0), font: .Some(mono(PT)), style }) { move text => Msg.JoinAt { text } }
                 }
-                if s.stream.error.is_empty() { text = "Connect to hear what the GM plays, or host and let players hear yours." }
+                if s.stream.error.is_empty() { text = "Connect to hear what a host plays, or press HOST to let clients hear you." }
                 else { text = s.stream.error.clone(); color = RED_INK }
             }
             .Host => {
@@ -722,22 +722,22 @@ fn stream(s: State, mut v: ui.View<Msg>, g: Geo) {
                 label(mut v, "who", who, fixed(w), 16.0, WHITE)
                 if s.stream.port == .Open {
                     let wan = s.stream_address(true)
-                    fact(mut v, "wan", "Internet", if wan.is_empty() { if s.stream.router == .Asking { "Asking the router..." } else { "Your public address:$PORT/${s.stream.code}" } } else { wan.clone() }, w, if wan.is_empty() || s.stream.router != .Open { GREY } else { WHITE })
+                    fact(mut v, "wan", "Internet", if wan.is_empty() { if s.stream.router == .Asking { "Asking the router..." } else { "YOUR_IP:$PORT/${s.stream.code}" } } else { wan.clone() }, w, if wan.is_empty() || s.stream.router != .Open { GREY } else { WHITE })
                     let lan = s.stream_address(false)
                     fact(mut v, "lan", "Local", if lan.is_empty() { "No network" } else { lan.clone() }, w, if lan.is_empty() { GREY } else { WHITE })
                     text = if s.play.hold && s.behind() > 0 { "${waiting_for(s.behind())} Press Play to start without them." } else { match s.stream.router {
                         .Asking => ""
-                        .Open => "The router let the port in. COPY takes the internet address."
-                        .Closed => "The router did not open the port. For players outside, forward TCP port $PORT to this computer."
-                        .Shared => "Your provider shares one address among customers, so players outside need a VPN such as Tailscale."
+                        .Open => "The router allowed the port. Press COPY to save IP to the clipboard.."
+                        .Closed => "The router did not open the port. For clients outside, forward TCP port $PORT to this computer."
+                        .Shared => "Your provider shares one address among customers, so clients outside need a VPN such as Tailscale."
                     } }
                 }
             }
-            .Guest => {
-                let who = if s.stream.lost { "Lost the GM. Trying again..." } else if s.stream.live { "Listening to the GM." } else { "Connecting..." }
+            .Client => {
+                let who = if s.stream.lost { "Lost the host. Trying again..." } else if s.stream.live { "Listening to the host." } else { "Connecting..." }
                 label(mut v, "who", who, fixed(w), 16.0, if s.stream.lost { RED_INK } else { WHITE })
                 fact(mut v, "at", "Address", s.stream.base, w, GREY)
-                if s.stream.live { text = if s.play.gen == 0 { "Nothing is playing yet." } else { "The GM decides what plays. The volume is yours." } }
+                if s.stream.live { text = if s.play.gen == 0 { "Nothing is playing yet." } else { "You can control the volume." } }
             }
         }
         if !text.is_empty() {

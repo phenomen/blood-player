@@ -66,8 +66,8 @@ fn shift(x: u64, by: i64, len: u64) -> u64 {
     std.num.clamp(from + by, 0, last).to_u64()
 }
 
-/// What a guest may still do. Playlists and playback rest until it leaves.
-fn Msg.for_guests(m: Msg) -> bool {
+/// What a client may still do. Playlists and playback rest until it leaves.
+fn Msg.for_clients(m: Msg) -> bool {
     m is .Tap { .. } | .Volume { .. } | .Louder { .. } | .Leave | .Tick | .Sized { .. }
 }
 
@@ -82,13 +82,13 @@ pub fn handle(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
 
 /// The only place the user's actions change anything.
 pub fn update(mut s: State, move m: Msg) {
-    if s.locked() && !m.for_guests() { return }
+    if s.locked() && !m.for_clients() { return }
     match move m {
         .Tap { then } => { for x in move then { update(mut s, x) }; if s.focus_on is .None { s.focus_on = .Some(ui.Id.none()) } }
         .Toggle => s.toggle()
         // Like the key on a deck: starts, resumes, or takes the track from the top.
         .Play => if s.play.gen != 0 && !s.play.paused && !s.play.hold { s.play_id(s.play.track) } else { s.toggle() }
-        // Unlike a toggle, it never starts a track that waits for the guests.
+        // Unlike a toggle, it never starts a track that waits for the clients.
         .Pause => if s.play.hold && !s.play.paused { s.play.paused = true } else { s.toggle() }
         .Stop => { let id = s.play.track; s.stop(); s.last = id }
         .Skip { by } => s.skip(by)
@@ -230,7 +230,7 @@ pub fn State.stop(mut s: State) {
 }
 
 fn State.toggle(mut s: State) {
-    // Starts without the guests that are still downloading.
+    // Starts without the clients that are still downloading.
     if s.play.gen != 0 && s.play.hold {
         s.play.paused = false
         s.let_go()
@@ -357,7 +357,7 @@ fn State.set_volume(mut s: State, v: f32) {
     s.save()
 }
 
-/// Keeps the engine's queued track equal to whatever follows the current one now. With guests it is only
+/// Keeps the engine's queued track equal to whatever follows the current one now. With clients it is only
 /// announced until all of them have it.
 pub fn State.sync_next(mut s: State) {
     if s.play.gen == 0 || s.led() { return }
@@ -397,7 +397,7 @@ fn State.fail_track(mut s: State, id: u64, unsupported: bool) -> bool {
 
 /// What the engine reports each turn. Returns whether anything visible changed.
 pub fn State.on_audio(mut s: State, move a: Audio) -> bool {
-    if s.led() { return s.guest_audio(a) }
+    if s.led() { return s.client_audio(a) }
     if s.play.gen == 0 { return false }
     let old_ms = s.play.pos_ms
     let old_wait = s.play.waiting

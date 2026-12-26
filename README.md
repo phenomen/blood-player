@@ -2,8 +2,8 @@
 
 A small, fast music player for Windows, Linux (Wayland) and the browser, written in [Blood](https://github.com/anomalyco/blood).
 
-Five playlists, no library. Open or drop files and folders, or play from a Jellyfin server. A game master can stream what
-plays to the players at the table, wherever they are.
+Five playlists, no library. Open or drop files and folders, or play from a Jellyfin server. A host can stream what plays
+to connected clients, wherever they are.
 
 <img src="assets/screenshot.png" width="360" alt="Blood Player playing a song from a playlist of twelve songs in twelve languages">
 
@@ -37,29 +37,29 @@ plays to the players at the table, wherever they are.
 | Ctrl+O, Ctrl+Shift+O | open files, open a folder |
 | Escape | back |
 
-## Stream to players
+## Stream to clients
 
-For tabletop games, in the Windows and Linux versions. **STREAM** at the bottom opens the page for it.
+The Windows and Linux versions can stream what plays to other computers. **STREAM** at the bottom opens the page for it.
 
-**The GM** presses **HOST** and sends players the address that **COPY** takes, such as `203.0.113.45:31005/K7QF2M`. The
+**The host** presses **HOST** and sends clients the address that **COPY** takes, such as `203.0.113.45:31005/K7QF2M`. The
 last part is a code: nobody gets in without it, and it stays the same from one session to the next. Then play music as
 usual.
 
-- Players outside your network reach you through TCP port 31005. The player asks the router to open it (UPnP) and takes
+- Clients outside your network reach you through TCP port 31005. Blood Player asks the router to open it (UPnP) and takes
   that back when you stop. If the router refuses, forward the port to your computer by hand. The page says which it is.
 - Some providers share one address among several customers. Forwarding cannot work there. Use a VPN such as Tailscale and
   give out your address in it, followed by `:31005/` and the code.
 - Your firewall may ask whether Blood Player may accept connections. It has to.
-- A track starts once every player has downloaded it. The small squares beside its time are the players: filled for
+- A track starts once every client has downloaded it. The small squares beside its time are the clients: filled for
   done, empty for still downloading. Press Play to start without the ones that are missing.
 - The next track is sent ahead, so it usually follows without a pause.
 
-**Players** enter the address and press **CONNECT**. Until they press **DISCONNECT** the GM decides what plays, and only
-the volume is theirs. Someone who joins in the middle of a track hears it from where the GM is.
+**Clients** enter the address and press **CONNECT**. Until they press **DISCONNECT** the host decides what plays, and only
+the volume is theirs. Someone who joins in the middle of a track hears it from where the host is.
 
-The last 20 tracks stay on the player's disk, in `~/.cache/blood-player/stream` or `%LOCALAPPDATA%\Blood Player\Stream`,
-so they are not downloaded again. Tracks from a Jellyfin server work too: they pass through the GM's computer, and
-players never see the server's address or token.
+The last 20 tracks stay on the client's disk, in `~/.cache/blood-player/stream` or `%LOCALAPPDATA%\Blood Player\Stream`,
+so they are not downloaded again. Tracks from a Jellyfin server work too: they pass through the host's computer, and
+clients never see the server's address or token.
 
 ## Formats
 
@@ -105,8 +105,8 @@ readable only by your user account.
 
 - In the browser, picked files are gone after a reload, a page served over HTTPS cannot reach an HTTP server, and
   the Jellyfin server has to allow the page's origin.
-- Streaming is not encrypted. Someone who can watch the network between GM and player can read the code and the music.
-- Streaming works over IPv4 only when the GM hosts, and for up to 64 players.
+- Streaming is not encrypted. Someone who can watch the network between host and client can read the code and the music.
+- Hosting works over IPv4 only, with up to 64 clients.
 - Playlist rows are painted, so screen readers do not read them. Buttons and fields are exposed.
 
 Third-party parts: miniaudio and stb_vorbis (public domain), miniupnpc (BSD-3-Clause), Geist Mono (OFL), wgpu-native (MIT/Apache-2.0).

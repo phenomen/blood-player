@@ -81,7 +81,7 @@ pub struct Play {
     pub at: u64 = 0
     pub pane: u64 = 0
     pub paused: bool = false
-    /// Would sound, but waits: for the guests' downloads, or for the host.
+    /// Would sound, but waits: for the clients' downloads, or for the host.
     pub hold: bool = false
     pub pos_ms: u64 = 0
     pub waiting: bool = false
@@ -114,9 +114,9 @@ pub enum Cmd {
     Http { id: u64, method: str, url: str, headers: str, body: str }
     Read { id: u64, src: str, off: u64, len: u64 }
     Save
-    /// Opens or closes the port guests connect to.
+    /// Opens or closes the port clients connect to.
     Share { on: bool, port: u64, code: str }
-    /// What guests may have: `state` as they read it, and where the two tracks come from.
+    /// What clients may have: `state` as they read it, and where the two tracks come from.
     Air { gen: u64, src: str, headers: str, dur_ms: u64, next_gen: u64, next: str, next_headers: str, next_ms: u64, state: str }
     /// Downloads one of the host's tracks, instead of any other. No name only ends that.
     Fetch { id: u64, name: str, url: str }

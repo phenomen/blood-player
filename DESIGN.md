@@ -227,7 +227,7 @@ Bare marks control playback and play order.
 - **Order or shuffle:** one button that shows the current mode. Two parallel arrows in white mean in order; two crossing arrows in red mean shuffle. The mark changes along with the color, so color is never the only sign.
 - **Loop:** three marks. An arrow against a wall in white means the music ends with the list, two arrows chasing each other in red mean the list repeats, and the same with a 1 inside means one track repeats.
 - Hover shows a grey frame.
-- **Connected players:** all of these, the tabs and their numbers turn line-colored and no longer react. The seek bar loses its handle.
+- **Connected clients:** all of these, the tabs and their numbers turn line-colored and no longer react. The seek bar loses its handle.
 - Every button has a spoken name, such as "Previous".
 
 ### Word actions
@@ -260,7 +260,7 @@ One line of text on the left and one fact on the right.
 - Track numbers share a right-aligned column. Titles start at the same position, with 8px of space on either side. Numbers and durations use grey.
 - **Server lists:** saved servers show the name in white, the user in grey and FORGET at right. Albums show `Artist - Album` with the year at right, and the row that adds all music is red.
 - Selection uses white text on red. The current track carries a triangular marker and turns red when unselected. Failed tracks use grey and show ERROR in place of the duration, or UNSUPPORTED when the format is why, in red when unselected.
-- **Players:** while hosting, the current track has a 5px square per connected player left of its duration, 2px apart. Filled means downloaded, an outline means not yet. More than 12 players show as a count, such as 9/15.
+- **Clients:** while hosting, the current track has a 5px square per connected client left of its duration, 2px apart. Filled means downloaded, an outline means not yet. More than 12 clients show as a count, such as 9/15.
 - **Reordering:** a 2px red line shows where the row will land.
 - A 1px red frame marks the list that will receive dropped files.
 - **Empty:** one centered grey sentence. **Loading:** "Loading..." in the same place. **Error:** red, in the same place, or on the last row when the list has content.

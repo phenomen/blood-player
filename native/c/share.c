@@ -1,10 +1,10 @@
 // The host's side of playing together: a small HTTP server that says what is on air and hands out those
 // tracks, and nothing else. Paths never leave this computer. Tracks go by names made from their contents'
-// address, size and date, so a guest that kept one does not ask for it again.
+// address, size and date, so a client that kept one does not ask for it again.
 //
-//   GET /CODE/state?v=N&id=GUEST&have=NAME,NAME   answered once the version is not N, or after a while
-//   GET /CODE/have?id=GUEST&have=NAME,NAME        a download just ended there
-//   GET /CODE/bye?id=GUEST                        it leaves
+//   GET /CODE/state?v=N&id=CLIENT&have=NAME,NAME  answered once the version is not N, or after a while
+//   GET /CODE/have?id=CLIENT&have=NAME,NAME       a download just ended there
+//   GET /CODE/bye?id=CLIENT                       it leaves
 //   GET /CODE/t/NAME                              the track, from an offset if asked
 #ifdef _WIN32
 #include <winsock2.h>
@@ -43,11 +43,11 @@ static bool port_taken(void) { return errno == EADDRINUSE; }
 #endif
 
 #define NAME 17u                                              // 16 hex digits
-#define ITEMS 8u                                              // tracks still handed out to guests that lag behind
-#define GUESTS 64u
+#define ITEMS 8u                                              // tracks still handed out to clients that lag behind
+#define CLIENTS 64u
 #define MAX_CONNS 64u
 #define HOLD_MS 15000u
-#define GONE_MS 8000u                                         // a guest that asks nothing for this long has left
+#define GONE_MS 8000u                                         // a client that asks nothing for this long has left
 #define CHUNK (64u * 1024u)
 // Everyone waits for the current track, so it goes at full speed. The next one has time: it is sent at a few times
 // the speed it plays, which leaves the upload to voice chat.
@@ -69,7 +69,7 @@ static struct {
     uint64_t at_ms;                                           // when that was said
     Item items[ITEMS];
     uint32_t item_at;
-    struct { char id[NAME], have[2u * NAME + 2u]; uint64_t seen; uint32_t held; } guests[GUESTS];
+    struct { char id[NAME], have[2u * NAME + 2u]; uint64_t seen; uint32_t held; } clients[CLIENTS];
     uint32_t conns, busy;                                     // busy: transfers of the current track
     bool mapped;                                              // the router thread has something to take back
 } G = { .mu = BP_MUTEX_INIT, .cond = BP_COND_INIT };
@@ -218,29 +218,29 @@ static void value(const char *query, const char *key, char *out, size_t cap) {
     if (p) for (p += strlen(key); n + 1u < cap && (plain(*p) || *p == ','); p++) out[n++] = *p;
     out[n] = '\0';
 }
-static bool here(uint32_t i, uint64_t now) { return G.guests[i].id[0] && (G.guests[i].held || now - G.guests[i].seen < GONE_MS); }
+static bool here(uint32_t i, uint64_t now) { return G.clients[i].id[0] && (G.clients[i].held || now - G.clients[i].seen < GONE_MS); }
 
-// Notes that a guest is there and which tracks it has. Without a list, that it has gone.
+// Notes that a client is there and which tracks it has. Without a list, that it has gone.
 // held: 1 when its question starts to be held, -1 when that ends.
-static void see_guest(const char *id, const char *have, int held) {
+static void see_client(const char *id, const char *have, int held) {
     if (!id[0]) return;
     uint64_t now = now_ms();
     uint32_t slot = 0u;
     bp_lock(&G.mu);
-    for (uint32_t i = 0u; i < GUESTS; i++) {
-        if (strcmp(G.guests[i].id, id) == 0) { slot = i; break; }
-        if (G.guests[i].seen < G.guests[slot].seen) slot = i;
+    for (uint32_t i = 0u; i < CLIENTS; i++) {
+        if (strcmp(G.clients[i].id, id) == 0) { slot = i; break; }
+        if (G.clients[i].seen < G.clients[slot].seen) slot = i;
     }
-    bool known = strcmp(G.guests[slot].id, id) == 0;
+    bool known = strcmp(G.clients[slot].id, id) == 0;
     if (held < 0) {
-        if (known) { G.guests[slot].held--; G.guests[slot].seen = now; }
+        if (known) { G.clients[slot].held--; G.clients[slot].seen = now; }
     } else if (have) {
-        if (!known) memset(&G.guests[slot], 0, sizeof G.guests[slot]);
-        G.guests[slot].held += (uint32_t)held;
-        snprintf(G.guests[slot].id, sizeof G.guests[slot].id, "%s", id);
-        snprintf(G.guests[slot].have, sizeof G.guests[slot].have, "%s", have);
-        G.guests[slot].seen = now;
-    } else if (known) memset(&G.guests[slot], 0, sizeof G.guests[slot]);
+        if (!known) memset(&G.clients[slot], 0, sizeof G.clients[slot]);
+        G.clients[slot].held += (uint32_t)held;
+        snprintf(G.clients[slot].id, sizeof G.clients[slot].id, "%s", id);
+        snprintf(G.clients[slot].have, sizeof G.clients[slot].have, "%s", have);
+        G.clients[slot].seen = now;
+    } else if (known) memset(&G.clients[slot], 0, sizeof G.clients[slot]);
     bp_unlock(&G.mu);
     bp_wake();
 }
@@ -257,7 +257,7 @@ static void serve_state(Conn *c, const char *query) {
     value(query, "&id=", id, sizeof id);
     value(query, "&have=", have, sizeof have);
     uint64_t seen = strtoull(v, NULL, 10);
-    see_guest(id, have, 1);
+    see_client(id, have, 1);
     uint64_t until = now_ms() + HOLD_MS;
     bool gone = false;
     bp_lock(&G.mu);
@@ -267,8 +267,8 @@ static void serve_state(Conn *c, const char *query) {
     }
     bool on = G.run == c->run;
     bp_unlock(&G.mu);
-    see_guest(id, have, -1);
-    if (gone) { see_guest(id, NULL, 0); return; }
+    see_client(id, have, -1);
+    if (gone) { see_client(id, NULL, 0); return; }
     if (!on) { (void)answer(c->s, 410, "Gone", ""); return; }
     name_all();
     bp_lock(&G.mu);
@@ -317,7 +317,7 @@ static bool send_head(Send *t, uint64_t from, int64_t total, bool ranges) {
     int n;
     t->headed = true;
     if (total < 0) {
-        // Its length shows only at the end. Chunks let the guest tell the end from a lost connection.
+        // Its length shows only at the end. Chunks let the client tell the end from a lost connection.
         t->chunked = true;
         n = snprintf(head, sizeof head, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
     } else if (from) {
@@ -329,7 +329,7 @@ static bool send_head(Send *t, uint64_t from, int64_t total, bool ranges) {
     return send_all(t->c->s, head, (size_t)n);
 }
 
-// A track that itself comes from a server is passed through, so guests never see its address or token.
+// A track that itself comes from a server is passed through, so clients never see its address or token.
 static bool relay_head(void *ctx, int status, int64_t total, bool ranges, const char *location) {
     (void)location;
     Send *t = ctx;
@@ -438,8 +438,8 @@ static void serve(Conn *c) {
         char id[NAME], have[2u * NAME + 2u];
         value(path, "?id=", id, sizeof id);
         value(path, "&have=", have, sizeof have);
-        if (strncmp(path, "have?", 5u) == 0) { see_guest(id, have, 0); (void)answer(c->s, 200, "OK", ""); return; }
-        if (strncmp(path, "bye?", 4u) == 0) { see_guest(id, NULL, 0); (void)answer(c->s, 200, "OK", ""); return; }
+        if (strncmp(path, "have?", 5u) == 0) { see_client(id, have, 0); (void)answer(c->s, 200, "OK", ""); return; }
+        if (strncmp(path, "bye?", 4u) == 0) { see_client(id, NULL, 0); (void)answer(c->s, 200, "OK", ""); return; }
         if (strncmp(path, "t/", 2u) == 0 && strlen(path + 2) == NAME - 1u) { serve_track(c, path + 2, from); return; }
     }
     bp_nap(300u);                                              // makes guessing codes slow
@@ -619,8 +619,8 @@ void bp_share_start(uint64_t port, const uint8_t *code, size_t code_len) {
     G.lan[0] = G.wan[0] = G.why[0] = '\0';
     free(G.json);
     G.json = NULL;
-    memset(G.guests, 0, sizeof G.guests);
-    // Not a number a guest of an earlier session may be waiting past.
+    memset(G.clients, 0, sizeof G.clients);
+    // Not a number a client of an earlier session may be waiting past.
     G.ver = bp_random() >> 16;
     bp_wake_all(&G.cond);
     if (!bp_thread(listen_run, run)) { free(run); G.state = 2u; snprintf(G.why, sizeof G.why, "The system refused."); }
@@ -643,16 +643,16 @@ void bp_share_wait(void) {
     bp_unlock(&G.mu);
 }
 
-// out: port 0 opening, 1 open, 2 failed; router 0 asking, 1 open, 2 closed, 3 shared address; how many guests;
-// then for the current track and the next one: its number, and a bit for each guest that is done with it.
+// out: port 0 opening, 1 open, 2 failed; router 0 asking, 1 open, 2 closed, 3 shared address; how many clients;
+// then for the current track and the next one: its number, and a bit for each client that is done with it.
 void bp_share_status(uint64_t *out, size_t n) {
     if (n < 7u) return;
     bp_lock(&G.mu);
     uint64_t now = now_ms(), count = 0u, cur = 0u, next = 0u;
-    for (uint32_t i = 0u; i < GUESTS; i++) {
+    for (uint32_t i = 0u; i < CLIENTS; i++) {
         if (!here(i, now)) continue;
-        if (G.cur.name[0] && strstr(G.guests[i].have, G.cur.name)) cur |= 1uLL << count;
-        if (G.next.name[0] && strstr(G.guests[i].have, G.next.name)) next |= 1uLL << count;
+        if (G.cur.name[0] && strstr(G.clients[i].have, G.cur.name)) cur |= 1uLL << count;
+        if (G.next.name[0] && strstr(G.clients[i].have, G.next.name)) next |= 1uLL << count;
         count++;
     }
     out[0] = G.state;

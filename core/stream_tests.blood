@@ -2,14 +2,14 @@ namespace player
 
 test "an address is completed and cleaned" {
     assert (stream_base("1.2.3.4:31005/k7qf2m") ?? "") == "1.2.3.4:31005/K7QF2M"
-    assert (stream_base(" http://gm.example/ABC/ ") ?? "") == "gm.example:31005/ABC"
+    assert (stream_base(" http://host.example/ABC/ ") ?? "") == "host.example:31005/ABC"
     assert (stream_base("[2001:db8::1]/ABC") ?? "") == "[2001:db8::1]:31005/ABC"
     assert (stream_base("[2001:db8::1]:99/ABC") ?? "") == "[2001:db8::1]:99/ABC"
     for bad in ["", "1.2.3.4", "1.2.3.4:31005/", "/ABC", "a b/ABC", "x@y/ABC", "1.2.3.4/A?C", "1.2.3.4/A%20"] { assert stream_base(bad) is .None }
 }
 
 /// A host with some two-minute tracks, the first one playing.
-fn gm(n: u64) -> State {
+fn hosting(n: u64) -> State {
     let s = State.new()
     s.now_ms = 1000
     let list: Vec<Track> = []
@@ -23,7 +23,7 @@ fn hear(mut s: State, ms: u64) { let _ = s.on_audio(Audio { gen: s.play.gen, pos
 /// Lets a splice happen.
 fn splice(mut s: State) { let _ = s.on_audio(Audio { gen: s.play.next_gen, pos_ms: 20, seek_done: s.play.seek_seq }); s.sync_next() }
 
-/// What the C side does between two players: names tracks, counts versions, wraps the state, and downloads.
+/// What the C side does between host and client: names tracks, counts versions, wraps the state, and downloads.
 struct Wire { v: u64 = 0, cur: str = "", next: str = "", cur_gen: u64 = 0, next_gen: u64 = 0, at: u64 = 0, state: str = "" }
 fn Wire.take(mut w: Wire, mut s: State) -> bool {
     s.tick_stream()
@@ -50,17 +50,17 @@ fn Wire.give(w: Wire, mut to: State, now_ms: u64) {
     to.on_http(id, 200, "{\"v\":${w.v},\"age\":${now_ms - w.at},\"cur\":\"${w.cur}\",\"next\":\"${w.next}\",\"s\":${w.state}}")
 }
 /// Tells the host who has what, as `share_status` would.
-fn Wire.crowd(w: Wire, mut s: State, guests: Vec<State>) {
-    let c = Crowd { count: guests.len(), cur: w.cur_gen, next: w.next_gen }
-    for i in 0..guests.len() {
-        for k in guests[i].stream.kept {
+fn Wire.crowd(w: Wire, mut s: State, clients: Vec<State>) {
+    let c = Crowd { count: clients.len(), cur: w.cur_gen, next: w.next_gen }
+    for i in 0..clients.len() {
+        for k in clients[i].stream.kept {
             if k.name == w.cur { c.cur_done |= 1 << i }
             if k.name == w.next { c.next_done |= 1 << i }
         }
     }
     let _ = s.on_share(.Open, .Closed, c, "", "", "")
 }
-fn guest() -> State {
+fn client() -> State {
     let s = State.new()
     s.now_ms = 500000
     update(mut s, .JoinAt { text: "10.0.0.2/K7QF2M" })
@@ -86,10 +86,10 @@ fn queued(s: State) -> str {
     out
 }
 fn later(mut a: State, mut b: State, ms: u64) { a.now_ms += ms; b.now_ms += ms }
-/// A host and one guest that has everything and plays along.
+/// A host and one client that has everything and plays along.
 fn pair(mut g: State, mut w: Wire) -> State {
     let _ = w.take(mut g)
-    let s = guest()
+    let s = client()
     w.give(mut s, g.now_ms)
     while !s.stream.fetching.is_empty() { let _ = fetched(mut s) }
     w.crowd(mut g, [s.clone()])
@@ -125,7 +125,7 @@ test "hosting opens the port with a lasting code" {
     assert s.stream.role == .Off && s.stream.error == "Could not open port 31005. In use."
 }
 test "the host speaks only when something changed" {
-    let g = gm(2)
+    let g = hosting(2)
     let w = Wire {}
     assert w.take(mut g) && w.cur == "0" && w.next == "1"
     for i in 1..20 { g.now_ms += 100; hear(mut g, i * 100); assert !w.take(mut g) }
@@ -152,18 +152,18 @@ test "the host speaks only when something changed" {
     update(mut g, .Stop)
     assert w.take(mut g) && w.cur.is_empty()
 }
-test "a guest downloads the current track, then the next, and joins where the host is" {
-    let g = gm(3)
+test "a client downloads the current track, then the next, and joins where the host is" {
+    let g = hosting(3)
     hear(mut g, 40000)
     let w = Wire {}
     assert w.take(mut g)
-    let s = guest()
-    assert s.stream.role == .Guest && !s.led()
+    let s = client()
+    assert s.stream.role == .Client && !s.led()
     w.give(mut s, g.now_ms)
     // The title shows at once, the sound follows when the file is here.
     assert s.led() && s.play.title == "Song 0" && s.play.artist == "Band" && s.play.dur_ms == 120000 && !s.stream.loaded && !s.sounding()
     assert names(s) == "stop fetch http " && s.stream.fetching == "0" && s.asking()
-    // The host takes its own next track back until this guest has it too.
+    // The host takes its own next track back until this client has it too.
     w.crowd(mut g, [s.clone()])
     assert w.take(mut g) && !g.play.queued
     w.give(mut s, g.now_ms)
@@ -185,11 +185,11 @@ test "a guest downloads the current track, then the next, and joins where the ho
     w.give(mut s, g.now_ms)
     assert queued(s) == "/kept/1"
 }
-test "a late guest is moved to the host's position once, then left alone" {
-    let g = gm(1)
+test "a late client is moved to the host's position once, then left alone" {
+    let g = hosting(1)
     let w = Wire {}
     let _ = w.take(mut g)
-    let s = guest()
+    let s = client()
     w.give(mut s, g.now_ms)
     later(mut g, mut s, 5000)
     let _ = fetched(mut s)
@@ -205,12 +205,12 @@ test "a late guest is moved to the host's position once, then left alone" {
     s.tick_stream()
     assert names(s) == ""
 }
-test "a track starts when every guest has it" {
-    let g = gm(3)
+test "a track starts when every client has it" {
+    let g = hosting(3)
     let w = Wire {}
     let _ = w.take(mut g)
-    let a = guest()
-    let b = guest()
+    let a = client()
+    let b = client()
     w.give(mut a, g.now_ms)
     w.give(mut b, g.now_ms)
     w.crowd(mut g, [a.clone(), b.clone()])
@@ -241,10 +241,10 @@ test "a track starts when every guest has it" {
     assert names(a).contains("resume ") && names(b).contains("resume ") && a.play.pos_ms == 0
 }
 test "Play starts without the slow, Pause and Stop do not" {
-    let g = gm(2)
+    let g = hosting(2)
     let w = Wire {}
     let _ = w.take(mut g)
-    let s = guest()
+    let s = client()
     w.give(mut s, g.now_ms)
     w.crowd(mut g, [s.clone()])
     update(mut g, .Skip { by: 1 })
@@ -267,13 +267,13 @@ test "Play starts without the slow, Pause and Stop do not" {
     update(mut g, .HostEnd)
     assert !g.play.hold && g.play.queued
 }
-test "the next track waits at the end when a guest is still downloading it" {
-    let g = gm(3)
+test "the next track waits at the end when a client is still downloading it" {
+    let g = hosting(3)
     let w = Wire {}
     let s = pair(mut g, mut w)
     assert g.play.queued
-    // Another guest comes, so the next one is no longer everybody's.
-    let b = guest()
+    // Another client comes, so the next one is no longer everybody's.
+    let b = client()
     w.give(mut b, g.now_ms)
     let _ = fetched(mut b)
     w.crowd(mut g, [s.clone(), b.clone()])
@@ -284,8 +284,8 @@ test "the next track waits at the end when a guest is still downloading it" {
     assert g.on_audio(Audio { gen: g.play.gen, ended: g.play.gen, pos_ms: 120000, seek_done: g.play.seek_seq })
     assert g.play.track == id && g.play.hold && names(g).contains("pause play ")
 }
-test "a connected guest has the volume and the way out, nothing else" {
-    let g = gm(2)
+test "a connected client has the volume and the way out, nothing else" {
+    let g = hosting(2)
     let w = Wire {}
     let _ = w.take(mut g)
     let s = demo(3)
@@ -315,18 +315,18 @@ test "a connected guest has the volume and the way out, nothing else" {
     update(mut s, .Toggle)
     assert s.play.gen != 0
 }
-test "a guest sees its volume in the smallest window too" {
-    let s = guest()
+test "a client sees its volume in the smallest window too" {
+    let s = client()
     s.w = 280.0
     s.h = 186.0
     let g = s.geo()
-    assert g.show_h == 66.0 && g.list_h(.Stream) >= GUEST_H
+    assert g.show_h == 66.0 && g.list_h(.Stream) >= CLIENT_H
     update(mut s, .Leave)
     update(mut s, Msg.Stream { pane: 0 })
     assert s.geo().show_h == 0.0
 }
-test "pause, seek and skip reach the guest" {
-    let g = gm(3)
+test "pause, seek and skip reach the client" {
+    let g = hosting(3)
     let w = Wire {}
     let s = pair(mut g, mut w)
     let gen = s.play.gen
@@ -355,7 +355,7 @@ test "pause, seek and skip reach the guest" {
     assert s.play.gen == 0
 }
 test "a track that is not here yet silences the old one" {
-    let g = gm(3)
+    let g = hosting(3)
     let w = Wire {}
     let s = pair(mut g, mut w)
     update(mut g, .Skip { by: 1 })
@@ -372,8 +372,8 @@ test "a track that is not here yet silences the old one" {
     assert src == "/kept/2"
 }
 test "tracks change without a cut, whoever is a moment ahead" {
-    for first in ["host", "guest"] {
-        let g = gm(3)
+    for first in ["host", "client"] {
+        let g = hosting(3)
         let w = Wire {}
         let s = pair(mut g, mut w)
         later(mut g, mut s, 119800)
@@ -405,8 +405,8 @@ test "tracks change without a cut, whoever is a moment ahead" {
         assert queued(s) == "/kept/2"
     }
 }
-test "a looped track goes around for the guest too" {
-    let g = gm(2)
+test "a looped track goes around for the client too" {
+    let g = hosting(2)
     let w = Wire {}
     g.loops = .One
     g.sync_next()
@@ -426,8 +426,8 @@ test "a looped track goes around for the guest too" {
         assert s.play.title == "Song 0" && !names(s).contains("play ") && queued(s) == "/kept/0" && s.stream.fetching.is_empty()
     }
 }
-test "while the host waits for data, so does the guest, without looking paused" {
-    let g = gm(1)
+test "while the host waits for data, so does the client, without looking paused" {
+    let g = hosting(1)
     let w = Wire {}
     let s = pair(mut g, mut w)
     let _ = g.on_audio(Audio { gen: g.play.gen, pos_ms: 100, waiting: true })
@@ -436,7 +436,7 @@ test "while the host waits for data, so does the guest, without looking paused" 
     assert names(s) == "pause http " && !s.play.paused && !s.sounding()
 }
 test "a lost host is tried again, and picked up where it is" {
-    let g = gm(2)
+    let g = hosting(2)
     let w = Wire {}
     let s = pair(mut g, mut w)
     let gen = s.play.gen
@@ -458,10 +458,10 @@ test "a lost host is tried again, and picked up where it is" {
     assert s.stream.fetching == "9" && s.play.gen != gen
 }
 test "a download that failed counts as done, and is tried again once the host was away" {
-    let g = gm(1)
+    let g = hosting(1)
     let w = Wire {}
     let _ = w.take(mut g)
-    let s = guest()
+    let s = client()
     w.give(mut s, g.now_ms)
     s.on_fetched(s.stream.fetch_id, false, "the disk is full")
     assert s.missing() && s.have() == "0" && s.notice == "Song 0: the disk is full" && s.stream.fetching.is_empty()
@@ -474,30 +474,30 @@ test "a download that failed counts as done, and is tried again once the host wa
     assert !s.missing() && s.stream.fetching == "0"
 }
 test "a failed connection says why" {
-    let cases: [(u64, str, str); 3] = [(0, "No route.", "Cannot reach that address. No route."), (404, "", "Wrong code. Ask the GM for the current address."), (200, "<html>", "There is no Blood Player at that address.")]
+    let cases: [(u64, str, str); 3] = [(0, "No route.", "Cannot reach that address. No route."), (404, "", "Wrong code. Ask the host for the current address."), (200, "<html>", "There is no Blood Player at that address.")]
     for (status, body, why) in cases {
-        let s = guest()
+        let s = client()
         s.on_http(s.calls[0].id, status, body)
         assert s.stream.role == .Off && s.stream.error == why && !s.asking()
     }
     let t = State.new()
     update(mut t, .Join)
-    assert t.stream.error == "Enter the address the GM gave you."
+    assert t.stream.error == "Enter the address the host gave you."
     update(mut t, .JoinAt { text: "1.2.3.4" })
     update(mut t, .Join)
     assert t.stream.role == .Off && t.stream.error.contains("code")
 }
 test "the host's goodbye ends it" {
-    let g = gm(2)
+    let g = hosting(2)
     let w = Wire {}
     let s = pair(mut g, mut w)
     let id: u64 = 0
     for c in s.calls { if c.ask is .State { id = c.id } }
     s.on_http(id, 410, "")
-    assert s.stream.role == .Off && s.play.gen == 0 && s.notice == "The GM stopped streaming."
+    assert s.stream.role == .Off && s.play.gen == 0 && s.notice == "The host stopped streaming."
 }
 test "a track that will not play here waits for the host's next one" {
-    let g = gm(2)
+    let g = hosting(2)
     let w = Wire {}
     let s = pair(mut g, mut w)
     assert s.on_audio(Audio { failed: s.play.gen, error: "bad" })

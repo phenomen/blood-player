@@ -19,7 +19,7 @@ pub struct Saved {
     pub shuffle: bool = false
     /// 0 off, 1 the list, 2 one track.
     pub loops: u64 = 1
-    /// The code guests need, kept so that an address stays good.
+    /// The code clients need, kept so that an address stays good.
     pub code: str = ""
     /// The address last joined.
     pub join: str = ""

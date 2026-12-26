@@ -1,4 +1,4 @@
-// A guest's tracks: fetched whole from the host, one at a time, and kept on disk by the name the host gave them.
+// A client's tracks: fetched whole from the host, one at a time, and kept on disk by the name the host gave them.
 #include "plat.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -134,8 +134,8 @@ static void fetch_run(void *arg) {
         bool ok = bp_http_run(&q, err, sizeof err);
         if (t->total >= 0 ? t->at == (uint64_t)t->total : ok) { finish(t, true, ""); return; }
         if (t->full) { finish(t, false, "the disk is full"); return; }
-        if (t->status == 404) { finish(t, false, "the GM no longer has it"); return; }
-        if (t->status >= 400) snprintf(err, sizeof err, "the GM could not send it");
+        if (t->status == 404) { finish(t, false, "the host no longer has it"); return; }
+        if (t->status >= 400) snprintf(err, sizeof err, "the host could not send it");
         if (t->at > before) tries = 0;
         if (tries >= TRIES) break;
         // Without a known length the rest cannot be asked for by offset.
