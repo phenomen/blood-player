@@ -83,17 +83,6 @@ size_t bp_stream_read(bp_stream *s, void *out, size_t n);
 bool bp_stream_seek(bp_stream *s, int64_t off, int whence);
 bool bp_stream_failed(bp_stream *s, char *err, size_t cap);
 
-// ---- a child process writing PCM to a pipe ----
-typedef struct bp_child bp_child;
-bp_child *bp_ffmpeg_open(const char *path, uint32_t rate, double start_s);
-size_t bp_child_read(bp_child *c, void *out, size_t n);
-void bp_child_close(bp_child *c);
-bool bp_ffmpeg_present(void);
-
-// ---- getting ffmpeg ----
-bool bp_setup_can_run(void);                                 // the system has an installer to call
-bool bp_setup_install(void);                                 // runs it, on its own thread; true when ffmpeg is there after
-
 // ---- files picked in a dialog land in the ui drop queue, so both take one path ----
 void ui_drop_push_uris(const char *uris, size_t len, double x, double y);
 void ui_drop_begin(double x, double y);

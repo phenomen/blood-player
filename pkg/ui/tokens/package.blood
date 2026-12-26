@@ -4,7 +4,4 @@
 Package {
     name: "ui.tokens"
     caps: []
-    batches: [
-        Batch { name: "ui.tokens", include: ["pkg/ui/tokens/*.blood"] }
-    ]
 }

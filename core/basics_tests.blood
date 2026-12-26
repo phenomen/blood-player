@@ -22,8 +22,6 @@ fn names(s: State) -> str {
             .Http { .. } => "http "
             .Read { .. } => "read "
             .Save => "save "
-            .Copy { .. } => "copy "
-            .Install => "install "
         })
     }
     out
@@ -369,40 +367,19 @@ test "switching back to order goes on from the current track" {
     assert !s.shuffle && s.play.next == s.panes[0].tracks[3].id
 }
 
-test "a missing ffmpeg is offered once, and its tracks play when it arrives" {
-    let s = demo(1)
-    s.helper.installer = true
-    let id = s.panes[0].tracks[0].id
-    let tall = s.geo().list_h(.Tracks)
-    assert s.on_audio(Audio { failed: s.play.gen, error: "needs ffmpeg", lacks: true })
-    assert s.helper.open && s.play.gen == 0 && s.panes[0].tracks[0].failed
-    assert s.geo().list_h(.Tracks) < tall
-    s.cmds = []
-    update(mut s, .Install)
-    update(mut s, .Install)
-    assert names(s) == "install " && s.helper.busy
-    s.helper_failed()
-    assert s.helper.open && !s.helper.busy
-    s.helper_ready()
-    assert !s.helper.open && !s.panes[0].tracks[0].failed && s.play.track == id
-}
-test "saying later keeps the ffmpeg offer away" {
-    let s = demo(2)
-    s.helper.command = "sudo pacman -S ffmpeg"
-    assert s.on_audio(Audio { gen: s.play.gen, failed: s.play.next_gen, error: "needs ffmpeg", lacks: true })
-    assert s.helper.open
-    s.cmds = []
-    update(mut s, .CopyCommand)
-    assert names(s) == "copy " && s.helper.copied
-    update(mut s, .Later)
-    s.play_id(s.panes[0].tracks[1].id)
-    assert s.on_audio(Audio { failed: s.play.gen, error: "needs ffmpeg", lacks: true })
-    assert !s.helper.open && s.helper.waiting.len() == 1
-}
-test "other failures do not offer ffmpeg" {
-    let s = demo(1)
+test "a track in a format the player lacks says so in its row and is skipped" {
+    let s = demo(3)
+    let quiet = s.notice.clone()
+    assert s.on_audio(Audio { failed: s.play.gen, error: "unsupported format", unsupported: true })
+    assert row_time(s, 0, 0) == "UNSUPPORTED" && s.play.track == s.panes[0].tracks[1].id && s.notice == quiet
+    // The queued one is marked before its turn comes.
+    assert s.on_audio(Audio { gen: s.play.gen, failed: s.play.next_gen, error: "unsupported format", unsupported: true })
+    assert row_time(s, 0, 2) == "UNSUPPORTED" && s.play.track == s.panes[0].tracks[1].id
     assert s.on_audio(Audio { failed: s.play.gen, error: "bad" })
-    assert !s.helper.open
+    assert row_time(s, 0, 1) == "ERROR" && !s.notice.is_empty()
+    // Picking one by hand tries it again.
+    s.play_id(s.panes[0].tracks[0].id)
+    assert row_time(s, 0, 0) == ""
 }
 
 test "short windows make room for sign-in and keep tab targets aligned" {
@@ -414,23 +391,16 @@ test "short windows make room for sign-in and keep tab targets aligned" {
     assert g.show_h == 0.0 && g.tab_y == BAR_H
     assert g.list_h(.Login) >= 114.0
     assert s.target(TAB_W + 1.0, BAR_H + 1.0) == 1
-    s.helper.open = true
-    s.helper.command = "install ffmpeg"
-    assert s.geo().list_h(.Login) >= 102.0
-    s.helper.installer = true
-    assert s.geo().strip == STRIP_ROW + 1.0
     update(mut s, .Sized { w: 320.0, h: 320.0 })
     assert s.geo().show_h == 66.0
 }
 
-test "a short window fits a complete row below the album filter or above the ffmpeg offer" {
+test "a short window fits a complete row with or without the album filter" {
     let s = State.new()
     update(mut s, .Sized { w: 280.0, h: 186.0 })
     s.panes[0].panel = .Albums
     assert s.geo().list_h(.Albums) >= ROW_H
     s.panes[0].panel = .Tracks
-    s.helper.open = true
-    s.helper.command = "install ffmpeg"
     assert s.geo().list_h(.Tracks) >= ROW_H
 }
 

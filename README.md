@@ -36,22 +36,14 @@ Five playlists, no library. Open or drop files and folders, or play from a Jelly
 
 ## Formats
 
-MP3, FLAC, WAV and Ogg Vorbis are built in. On Windows and Linux everything else (M4A, AAC, Opus, WMA, APE, ...)
-plays when `ffmpeg` is on the `PATH` or, on Windows, next to the player. The browser version plays what the browser can.
+The desktop versions play MP3, FLAC, WAV, AIFF and Ogg Vorbis. The browser version plays what the browser can.
 
-When a track needs ffmpeg and it is missing, the player offers it:
-
-- **Windows:** INSTALL runs `winget install --id Gyan.FFmpeg` in its own window, then the track becomes playable. It is a
-  download of about 260 MB.
-- **Linux:** the player shows your distribution's install command and COPY puts it on the clipboard. It never runs a
-  package manager itself. Once ffmpeg is there, the player notices without a restart.
-
-LATER hides the offer until the next start. Packages of the player for a distribution should list ffmpeg as a dependency
-(recommended or required), so that nobody has to see this.
+Files in other formats, such as M4A, Opus or WMA, can be added, but their row says UNSUPPORTED once their turn comes,
+and the player goes on to the next track. A Jellyfin server converts what the player cannot play.
 
 ## Build
 
-Needs Linux with Blood 0.0.23 in `~/.blood`, Clang 19 or newer (the web build needs LLVM 21 or newer), and the
+Needs Linux with Blood 0.0.24 in `~/.blood`, Clang 19 or newer (the web build needs LLVM 21 or newer), and the
 development files for wayland, xkbcommon, xcb, freetype, harfbuzz, fontconfig, dbus and libcurl.
 
 ```sh
@@ -87,4 +79,4 @@ readable only by your user account.
   the Jellyfin server has to allow the page's origin.
 - Playlist rows are painted, so screen readers do not read them. Buttons and fields are exposed.
 
-Third-party parts: miniaudio and stb_vorbis (public domain), Open Mono (OFL), wgpu-native (MIT/Apache-2.0).
+Third-party parts: miniaudio and stb_vorbis (public domain), Geist Mono (OFL), wgpu-native (MIT/Apache-2.0).

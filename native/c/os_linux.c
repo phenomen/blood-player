@@ -5,18 +5,14 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <signal.h>
-#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
-extern char **environ;
 extern const uint8_t *const bp_font[2];
 extern const size_t bp_font_len[2];
 
@@ -148,126 +144,6 @@ bool bp_http_run(const bp_http_req *r, char *err, size_t cap) {
     curl_easy_cleanup(c);
     return ok;
 }
-
-// ---------------------------------------------------------------- ffmpeg
-
-struct bp_child { pid_t pid; int fd; };
-
-static bool find_ffmpeg(char *out, size_t cap) {
-    const char *path = getenv("PATH");
-    while (path && *path) {
-        const char *colon = strchr(path, ':');
-        int n = colon ? (int)(colon - path) : (int)strlen(path);
-        if (n > 0 && snprintf(out, cap, "%.*s/ffmpeg", n, path) < (int)cap && access(out, X_OK) == 0) return true;
-        path = colon ? colon + 1 : NULL;
-    }
-    return false;
-}
-bool bp_ffmpeg_present(void) {
-    char p[4096];
-    return find_ffmpeg(p, sizeof p);
-}
-bp_child *bp_ffmpeg_open(const char *path, uint32_t rate, double start_s) {
-    char exe[4096], ss[32], ar[16];
-    if (!find_ffmpeg(exe, sizeof exe)) return NULL;
-    size_t n = strlen(path) + 6u;
-    char *url = malloc(n);
-    int fds[2];
-    if (!url || pipe2(fds, O_CLOEXEC) != 0) { free(url); return NULL; }
-    snprintf(url, n, "file:%s", path);
-    snprintf(ss, sizeof ss, "%.3f", start_s);
-    snprintf(ar, sizeof ar, "%u", rate);
-    // file only: a crafted playlist must not make ffmpeg reach the network.
-    char *argv[] = { exe, "-v", "quiet", "-nostdin", "-protocol_whitelist", "file", "-ss", ss, "-i", url,
-                     "-map", "0:a:0", "-f", "f32le", "-ac", "2", "-ar", ar, "pipe:1", NULL };
-    posix_spawn_file_actions_t fa;
-    posix_spawn_file_actions_init(&fa);
-    posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
-    pid_t pid;
-    int rc = posix_spawn(&pid, exe, &fa, NULL, argv, environ);
-    posix_spawn_file_actions_destroy(&fa);
-    free(url);
-    close(fds[1]);
-    bp_child *c = rc == 0 ? malloc(sizeof *c) : NULL;
-    if (!c) {
-        close(fds[0]);
-        if (rc == 0) { kill(pid, SIGKILL); waitpid(pid, NULL, 0); }
-        return NULL;
-    }
-    *c = (bp_child){ pid, fds[0] };
-    return c;
-}
-size_t bp_child_read(bp_child *c, void *out, size_t n) {
-    size_t got = 0u;
-    while (got < n) {
-        ssize_t r = read(c->fd, (char *)out + got, n - got);
-        if (r < 0 && errno == EINTR) continue;
-        if (r <= 0) break;
-        got += (size_t)r;
-    }
-    return got;
-}
-void bp_child_close(bp_child *c) {
-    if (!c) return;
-    close(c->fd);
-    kill(c->pid, SIGKILL);
-    while (waitpid(c->pid, NULL, 0) < 0 && errno == EINTR) {}
-    free(c);
-}
-
-// Installing needs root and differs per distribution, so the player only names the command.
-// ID comes first in os-release's order of trust, then the ancestors in ID_LIKE.
-static const char *command_for(const char *id) {
-    static const char *const known[][2] = {
-        { "arch", "sudo pacman -S ffmpeg" },
-        { "debian", "sudo apt install ffmpeg" },
-        { "ubuntu", "sudo apt install ffmpeg" },
-        { "fedora", "sudo dnf install ffmpeg-free" },
-        { "rhel", "sudo dnf install ffmpeg-free" },
-        { "suse", "sudo zypper install ffmpeg" },
-        { "opensuse", "sudo zypper install ffmpeg" },
-        { "alpine", "doas apk add ffmpeg" },
-        { "void", "sudo xbps-install ffmpeg" },
-        { "gentoo", "sudo emerge media-video/ffmpeg" },
-        { "solus", "sudo eopkg install ffmpeg" },
-        // Read-only or declarative systems, where the family's command would not work.
-        { "steamos", "" }, { "nixos", "" }, { "opensuse-microos", "" }, { "opensuse-aeon", "" },
-    };
-    for (size_t i = 0u; i < sizeof known / sizeof *known; i++) if (strcmp(id, known[i][0]) == 0) return known[i][1];
-    return NULL;
-}
-static const char *setup_command(const char *release, bool ostree) {
-    char line[512], ids[2][256] = { "", "" };
-    FILE *f = fopen(release, "re");
-    if (!f) return "";
-    while (fgets(line, sizeof line, f)) {
-        int k = strncmp(line, "ID=", 3u) == 0 ? 0 : strncmp(line, "ID_LIKE=", 8u) == 0 ? 1 : -1;
-        if (k < 0) continue;
-        size_t n = 0u;
-        for (const char *p = strchr(line, '=') + 1; *p && *p != '\n' && n < sizeof ids[k] - 1u; p++) if (*p != '"' && *p != '\'') ids[k][n++] = *p;
-        ids[k][n] = '\0';
-    }
-    fclose(f);
-    for (int k = 0; k < 2; k++) {
-        char *save = NULL;
-        for (char *id = strtok_r(ids[k], " ", &save); id; id = strtok_r(NULL, " ", &save)) {
-            const char *c = command_for(id);
-            // Image-based Fedoras have no working dnf.
-            if (c && ostree) return strstr(c, " dnf ") ? "rpm-ostree install ffmpeg-free" : "";
-            if (c) return c;
-        }
-    }
-    return "";
-}
-uint64_t bp_setup_command(uint8_t *out, size_t cap) {
-    const char *c = setup_command(access("/etc/os-release", R_OK) == 0 ? "/etc/os-release" : "/usr/lib/os-release", access("/run/ostree-booted", F_OK) == 0);
-    size_t n = strlen(c);
-    if (n > cap) return 0u;
-    memcpy(out, c, n);
-    return n;
-}
-bool bp_setup_can_run(void) { return false; }
-bool bp_setup_install(void) { return false; }
 
 // ---------------------------------------------------------------- file dialog (xdg-desktop-portal)
 
@@ -427,7 +303,7 @@ uint64_t bp_font_path(uint64_t bold, uint8_t *out, size_t cap) {
     static int fds[2] = { -1, -1 };
     int fd = fds[which];
     if (fd < 0) {
-        fd = memfd_create("OpenMono.ttf", MFD_CLOEXEC);
+        fd = memfd_create("GeistMono.ttf", MFD_CLOEXEC);
         for (size_t at = 0u; fd >= 0 && at < len;) {
             ssize_t w = write(fd, bp_font[which] + at, len - at);
             if (w <= 0) { close(fd); fd = -1; } else at += (size_t)w;

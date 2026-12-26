@@ -1,4 +1,4 @@
-// The Windows half of the platform layer: WinHTTP, an ffmpeg child, the file dialog, files and settings.
+// The Windows half of the platform layer: WinHTTP, the file dialog, files and settings.
 #define COBJMACROS
 #include "plat.h"
 #include <bcrypt.h>
@@ -183,149 +183,6 @@ done:
     return ok;
 }
 
-// ---------------------------------------------------------------- ffmpeg
-
-struct bp_child { HANDLE process, out; };
-
-static bool is_file(const wchar_t *p) {
-    DWORD a = GetFileAttributesW(p);
-    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
-}
-// Looks through a PATH-like list. Only absolute folders count: a relative one may be anyone's.
-static bool find_in(const wchar_t *list, wchar_t *out, DWORD cap) {
-    for (const wchar_t *p = list; p;) {
-        const wchar_t *end = wcschr(p, L';');
-        size_t k = end ? (size_t)(end - p) : wcslen(p);
-        if (k >= 2u && p[0] == L'"' && p[k - 1u] == L'"') { p++; k -= 2u; }
-        if (k > 2u && p[1] == L':' && k + 13u < cap) {
-            memcpy(out, p, k * sizeof *p);
-            wcscpy(out + k, L"\\ffmpeg.exe");
-            if (is_file(out)) return true;
-        }
-        p = end ? end + 1 : NULL;
-    }
-    return false;
-}
-static bool find_in_registry(HKEY root, const wchar_t *key, wchar_t *out, DWORD cap) {
-    DWORD size = 0u;
-    if (RegGetValueW(root, key, L"Path", RRF_RT_REG_SZ, NULL, NULL, &size) != ERROR_SUCCESS) return false;
-    wchar_t *list = malloc(size);
-    bool found = list && RegGetValueW(root, key, L"Path", RRF_RT_REG_SZ, NULL, list, &size) == ERROR_SUCCESS && find_in(list, out, cap);
-    free(list);
-    return found;
-}
-static bool in_local_app_data(const wchar_t *rest, wchar_t *out, DWORD cap) {
-    wchar_t *dir = NULL;
-    bool ok = SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0u, NULL, &dir)) && wcslen(dir) + wcslen(rest) < cap;
-    if (ok) { wcscpy(out, dir); wcscat(out, rest); }
-    CoTaskMemFree(dir);
-    // winget.exe is an app execution alias, a link only CreateProcess can follow. Its attributes still read.
-    return ok && GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES;
-}
-
-// Next to the player, then PATH as this process got it, then PATH as it is now: an installer that ran since
-// the player started has changed only the registry. Never the current folder.
-static bool find_ffmpeg(wchar_t *out, DWORD cap) {
-    DWORD n = GetModuleFileNameW(NULL, out, cap);
-    wchar_t *cut = n && n < cap ? wcsrchr(out, L'\\') : NULL;
-    if (cut && (size_t)(cut - out) + 12u < cap) {
-        wcscpy(cut + 1, L"ffmpeg.exe");
-        if (is_file(out)) return true;
-    }
-    DWORD len = GetEnvironmentVariableW(L"PATH", NULL, 0u);
-    wchar_t *path = len ? malloc((size_t)len * sizeof *path) : NULL;
-    bool found = path && GetEnvironmentVariableW(L"PATH", path, len) && find_in(path, out, cap);
-    free(path);
-    return found || find_in_registry(HKEY_CURRENT_USER, L"Environment", out, cap)
-        || find_in_registry(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment", out, cap)
-        || in_local_app_data(L"\\Microsoft\\WinGet\\Links\\ffmpeg.exe", out, cap);
-}
-bool bp_ffmpeg_present(void) {
-    wchar_t p[2048];
-    return find_ffmpeg(p, 2048u);
-}
-bp_child *bp_ffmpeg_open(const char *path, uint32_t rate, double start_s) {
-    wchar_t exe[2048];
-    if (!find_ffmpeg(exe, 2048u)) return NULL;
-    wchar_t *file = wide(path, -1);
-    size_t n = file ? wcslen(file) + wcslen(exe) + 256u : 0u;
-    wchar_t *cmd = n ? malloc(n * sizeof *cmd) : NULL;
-    SECURITY_ATTRIBUTES sa = { .nLength = sizeof sa, .bInheritHandle = TRUE };
-    HANDLE rd = NULL, wr = NULL;
-    bp_child *c = NULL;
-    // A Windows file name cannot hold a quote, so quoting it is enough.
-    if (!cmd || wcschr(file, L'"') || !CreatePipe(&rd, &wr, &sa, 1u << 16)) goto done;
-    (void)SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0u);
-    int s = (int)start_s, ms = (int)((start_s - s) * 1000.0);
-    // file only: a crafted playlist must not make ffmpeg reach the network.
-    _snwprintf(cmd, n, L"\"%ls\" -v quiet -nostdin -protocol_whitelist file -ss %d.%03d -i \"file:%ls\" -map 0:a:0 -f f32le -ac 2 -ar %u pipe:1",
-               exe, s, ms, file, rate);
-    cmd[n - 1u] = L'\0';
-    SIZE_T room = 0u;
-    (void)InitializeProcThreadAttributeList(NULL, 1u, 0u, &room);
-    STARTUPINFOEXW si = { .StartupInfo = { .cb = sizeof si, .dwFlags = STARTF_USESTDHANDLES, .hStdOutput = wr } };
-    si.lpAttributeList = malloc(room);
-    PROCESS_INFORMATION pi = { 0 };
-    // Only the pipe is inherited, whatever other threads have open.
-    if (si.lpAttributeList && InitializeProcThreadAttributeList(si.lpAttributeList, 1u, 0u, &room)) {
-        if (UpdateProcThreadAttribute(si.lpAttributeList, 0u, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &wr, sizeof wr, NULL, NULL)
-            && CreateProcessW(exe, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &si.StartupInfo, &pi)) {
-            CloseHandle(pi.hThread);
-            c = malloc(sizeof *c);
-            if (c) { *c = (bp_child){ pi.hProcess, rd }; rd = NULL; }
-            else { TerminateProcess(pi.hProcess, 1u); CloseHandle(pi.hProcess); }
-        }
-        DeleteProcThreadAttributeList(si.lpAttributeList);
-    }
-    free(si.lpAttributeList);
-done:
-    if (wr) CloseHandle(wr);
-    if (rd) CloseHandle(rd);
-    free(cmd);
-    free(file);
-    return c;
-}
-size_t bp_child_read(bp_child *c, void *out, size_t n) {
-    size_t got = 0u;
-    while (got < n) {
-        DWORD r = 0u, want = n - got > 1u << 20 ? 1u << 20 : (DWORD)(n - got);
-        if (!ReadFile(c->out, (char *)out + got, want, &r, NULL) || r == 0u) break;
-        got += r;
-    }
-    return got;
-}
-void bp_child_close(bp_child *c) {
-    if (!c) return;
-    CloseHandle(c->out);
-    (void)TerminateProcess(c->process, 1u);
-    CloseHandle(c->process);
-    free(c);
-}
-
-static bool find_winget(wchar_t *out, DWORD cap) { return in_local_app_data(L"\\Microsoft\\WindowsApps\\winget.exe", out, cap); }
-bool bp_setup_can_run(void) {
-    wchar_t p[2048];
-    return find_winget(p, 2048u);
-}
-uint64_t bp_setup_command(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0u; }
-
-// winget runs in a console of its own, so the user sees the download, can stop it, and answers any licence question.
-// Not Gyan.FFmpeg.Essentials, half the size: its manifest for 9.1 names a folder that is not in the zip.
-bool bp_setup_install(void) {
-    wchar_t exe[2048], cmd[2300], title[] = L"Installing ffmpeg";
-    if (!find_winget(exe, 2048u)) return false;
-    _snwprintf(cmd, 2300u, L"\"%ls\" install --id Gyan.FFmpeg --exact --source winget", exe);
-    cmd[2299] = L'\0';
-    STARTUPINFOW si = { .cb = sizeof si, .lpTitle = title };
-    PROCESS_INFORMATION pi = { 0 };
-    if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, CREATE_NEW_CONSOLE, NULL, NULL, &si, &pi)) return false;
-    CloseHandle(pi.hThread);
-    (void)WaitForSingleObject(pi.hProcess, INFINITE);
-    CloseHandle(pi.hProcess);
-    // winget's exit code also objects to "already installed", so ask the question that matters.
-    return bp_ffmpeg_present();
-}
-
 // ---------------------------------------------------------------- file dialog
 
 void bp_dialog_run(bool folder, uint32_t pane) {
@@ -504,7 +361,7 @@ uint64_t bp_font_path(uint64_t bold, uint8_t *out, size_t cap) {
     size_t which = bold ? 1u : 0u, len = bp_font_len[which];
     uint64_t n = folder_of(&FOLDERID_LocalAppData, out, cap);
     if (n == 0u) return 0u;
-    int k = snprintf((char *)out + n, cap - n, "\\OpenMono-%s.ttf", which ? "Bold" : "Regular");
+    int k = snprintf((char *)out + n, cap - n, "\\GeistMono-%s.ttf", which ? "Bold" : "Regular");
     if (k <= 0 || (size_t)k >= cap - n) return 0u;
     n += (uint64_t)k;
     uint8_t *old = malloc(len);

@@ -8,7 +8,4 @@ Package {
         Dep { name: "ui.authority" },
         Dep { name: "abi" },
     ]
-    batches: [
-        Batch { name: "ui.web", include: ["pkg/ui/web/*.blood"] }
-    ]
 }

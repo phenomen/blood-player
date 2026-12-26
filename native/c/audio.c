@@ -27,9 +27,6 @@ typedef struct {
     bool has_dec;
     ma_decoder dec;
     bp_stream *stream;
-    bp_child *child;
-    float *head;                                              // the child's first frames, read to prove it decodes
-    uint64_t head_n, head_at;
     uint64_t cursor;                                          // device-rate frames from the track's start
 } Src;
 
@@ -48,7 +45,7 @@ static struct {
     uint32_t nseg;
     uint64_t seek_done, ended_gen, err_gen;
     char err[200];
-    bool err_ffmpeg;                                         // it failed only for want of ffmpeg
+    bool err_format;                                          // it failed because of its format
     bool source_done;                                        // nothing more will be decoded
     bool device_lost;
     // decode thread only
@@ -179,7 +176,7 @@ static ma_result on_stream_seek(ma_decoder *d, ma_int64 off, ma_seek_origin orig
 static bool is_url(const char *s) { return strncmp(s, "http://", 7u) == 0 || strncmp(s, "https://", 8u) == 0; }
 
 // Formats miniaudio cannot decode but its MP3 sync search might mistake for MP3.
-static bool needs_ffmpeg(const unsigned char *h, size_t n) {
+static bool foreign(const unsigned char *h, size_t n) {
     if (n < 12u) return false;
     if (memcmp(h + 4, "ftyp", 4u) == 0) return true;                       // mp4, m4a, alac
     if (memcmp(h, "\x1A\x45\xDF\xA3", 4u) == 0) return true;               // matroska, webm
@@ -221,8 +218,6 @@ static ma_result dec_file(const char *path, const ma_decoder_config *c, ma_decod
 static void src_close(Src *s) {
     if (s->has_dec) ma_decoder_uninit(&s->dec);
     if (s->stream) bp_stream_close(s->stream);
-    if (s->child) bp_child_close(s->child);
-    free(s->head);
     desc_free(&s->d);
     memset(s, 0, sizeof *s);
 }
@@ -237,7 +232,7 @@ static void src_prefetch(Src *s, const Desc *d) {
     if (nl) *nl = '\n';
 }
 
-static const char NEEDS_FFMPEG[] = "needs ffmpeg";
+static const char UNSUPPORTED[] = "unsupported format";
 
 static bool src_open(Src *s, char *err, size_t cap) {
     snprintf(err, cap, "cannot decode this file");
@@ -257,27 +252,15 @@ static bool src_open(Src *s, char *err, size_t cap) {
     unsigned char h[64];
     size_t n = fread(h, 1u, sizeof h, f);
     fclose(f);
-    if (!needs_ffmpeg(h, n) && dec_file(s->d.src, &c, &s->dec) == MA_SUCCESS) {
+    if (!foreign(h, n) && dec_file(s->d.src, &c, &s->dec) == MA_SUCCESS) {
         s->has_dec = s->open = true;
         return true;
     }
-    if (!bp_ffmpeg_present()) { snprintf(err, cap, "%s", NEEDS_FFMPEG); return false; }
-    s->child = bp_ffmpeg_open(s->d.src, E.rate, 0.0);
-    s->head = s->child ? malloc(CHUNK * CH * sizeof(float)) : NULL;
-    if (s->head) s->head_n = bp_child_read(s->child, s->head, CHUNK * CH * sizeof(float)) / (CH * sizeof(float));
-    s->open = s->head_n > 0u;
-    return s->open;
+    snprintf(err, cap, "%s", UNSUPPORTED);
+    return false;
 }
 
 static bool src_seek(Src *s, uint64_t frame) {
-    if (s->child) {
-        bp_child_close(s->child);
-        s->head_n = 0u;
-        s->child = bp_ffmpeg_open(s->d.src, E.rate, (double)frame / (double)E.rate);
-        s->cursor = frame;
-        s->ended = false;
-        return s->child != NULL;
-    }
     // MP3 has no index of its own. Build one on the first seek so later seeks in long files are instant.
     if (!s->indexed && !s->stream) {
         s->indexed = true;
@@ -304,13 +287,7 @@ static bool src_seek(Src *s, uint64_t frame) {
 
 static uint64_t src_read(Src *s, float *out, uint64_t n) {
     ma_uint64 got = 0u;
-    if (s->head_n) {
-        got = s->head_n < n ? s->head_n : n;
-        memcpy(out, s->head + s->head_at * CH, got * CH * sizeof(float));
-        s->head_at += got;
-        s->head_n -= got;
-    } else if (s->child) got = bp_child_read(s->child, out, (size_t)n * CH * sizeof(float)) / (CH * sizeof(float));
-    else if (s->has_dec) (void)ma_decoder_read_pcm_frames(&s->dec, out, n, &got);
+    if (s->has_dec) (void)ma_decoder_read_pcm_frames(&s->dec, out, n, &got);
     s->cursor += got;
     return got;
 }
@@ -352,7 +329,7 @@ static void report(uint64_t gen, const char *err) {
     bp_lock(&E.mu);
     E.err_gen = gen;
     snprintf(E.err, sizeof E.err, "%s", err);
-    E.err_ffmpeg = strcmp(err, NEEDS_FFMPEG) == 0;
+    E.err_format = strcmp(err, UNSUPPORTED) == 0;
     bp_unlock(&E.mu);
     bp_wake();
 }
@@ -601,7 +578,7 @@ void bp_audio_volume(double v) {
     atomic_store(&E.volume, (float)(v * v * v));             // cubic, so the slider feels even
 }
 
-// out: audible gen, position ms, waiting for data, last finished seek, ended gen, failed gen, device lost, sample rate, failed for want of ffmpeg
+// out: audible gen, position ms, waiting for data, last finished seek, ended gen, failed gen, device lost, sample rate, unsupported format
 void bp_audio_status(uint64_t *out, size_t n) {
     if (n < 9u) return;
     bp_lock(&E.mu);
@@ -621,7 +598,7 @@ void bp_audio_status(uint64_t *out, size_t n) {
     out[5] = E.err_gen;
     out[6] = E.device_lost;
     out[7] = E.rate;
-    out[8] = E.err_ffmpeg;
+    out[8] = E.err_format;
     bp_unlock(&E.mu);
 }
 uint64_t bp_audio_error(uint8_t *out, size_t cap) {

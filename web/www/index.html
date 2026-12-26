@@ -7,19 +7,19 @@
 <title>Blood Player</title>
 <link rel="icon" href="icon.svg">
 <meta name="theme-color" content="#0a0a0a">
-<link rel="preload" href="OpenMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="OpenMono-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="GeistMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="GeistMono-Bold.woff2" as="font" type="font/woff2" crossorigin>
 <style>
-  @font-face { font-family: "Open Mono"; font-weight: 400; src: url(OpenMono-Regular.woff2) format("woff2"); font-display: block }
-  @font-face { font-family: "Open Mono"; font-weight: 700; src: url(OpenMono-Bold.woff2) format("woff2"); font-display: block }
+  @font-face { font-family: "Geist Mono"; font-weight: 400; src: url(GeistMono-Regular.woff2) format("woff2"); font-display: block }
+  @font-face { font-family: "Geist Mono"; font-weight: 700; src: url(GeistMono-Bold.woff2) format("woff2"); font-display: block }
   :root { --ground: #0a0a0a; --white: #fff; --red: #dc1f3a; --red-ink: #f4475f; --grey: #a2a2a2; --rule: #262626 }
   * { box-sizing: border-box }
   html, body { height: 100% }
-  body { margin: 0; display: grid; place-items: center; background: var(--ground); color: var(--red-ink); font: 11px "Open Mono", monospace; overflow: hidden }
+  body { margin: 0; display: grid; place-items: center; background: var(--ground); color: var(--red-ink); font: 11px "Geist Mono", monospace; overflow: hidden }
   #surface { position: relative; width: 100%; height: 100%; max-width: 400px; max-height: 560px; overflow: hidden; user-select: none; touch-action: none; outline: 1px solid var(--rule) }
   @media (max-width: 400px), (max-height: 420px) { #surface { max-width: none; max-height: none; outline: none } }
   #surface:focus { outline-color: var(--rule) }
-  :is(#access, #access-overlay) input { padding: 0 6px; border-radius: 0; font: 11px "Open Mono", monospace; color: var(--white); caret-color: var(--red) }
+  :is(#access, #access-overlay) input { padding: 0 6px; border-radius: 0; font: 11px "Geist Mono", monospace; color: var(--white); caret-color: var(--red) }
   :is(#access, #access-overlay) button { border-radius: 0 }
   :is(#access, #access-overlay) input:focus-visible { outline: 1px solid var(--red); outline-offset: -1px; border-radius: 0 }
   :is(#access, #access-overlay) button:focus-visible { outline: none }

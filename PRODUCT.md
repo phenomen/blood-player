@@ -34,8 +34,8 @@ Local folders and a Jellyfin server play side by side in two plain playlists, wi
   list it is in.
 - **Order:** a button switches between playing in order and shuffling. Either way each track plays once. When all have
   played, the playlist repeats by itself. Picking a track by hand gives every track its turn again.
-- **Formats:** MP3, FLAC, WAV and Ogg Vorbis are built in. Other formats need ffmpeg on Windows and Linux. The browser
-  version plays what the browser can.
+- **Formats:** MP3, FLAC, WAV, AIFF and Ogg Vorbis on Windows and Linux. The browser version plays what the browser can.
+  Tracks in other formats say UNSUPPORTED in the playlist and are skipped.
 - **Browser limits:** picked files are gone after a reload, and the Jellyfin server has to allow the page's origin.
 - **Passwords** are never saved. Jellyfin access tokens are.
 - **Not confirmed:** there is no equalizer, because the brief asks for minimal.
@@ -43,7 +43,7 @@ Local folders and a Jellyfin server play side by side in two plain playlists, wi
 ## Brand Commitments
 
 - The name is Blood Player.
-- It wears Blood's official look: its near-black and red, and Open Mono, but not its logo. [DESIGN.md](DESIGN.md) says
+- It wears Blood's near-black and red, but not its logo or typeface. The font is Geist Mono. [DESIGN.md](DESIGN.md) says
   how they are used.
 
 ## Evidence on Hand

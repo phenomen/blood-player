@@ -1,7 +1,8 @@
 # Vendored toolkit
 
-`pkg/ui` and `pkg/abi` are copies of Blood's own packages, from github.com/anomalyco/blood at v0.0.23, without
-tests, examples and the Android and iOS hosts. They keep Blood's licence (`pkg/LICENSE`).
+`pkg/ui`, `pkg/abi`, `pkg/color`, `pkg/gpu` and `pkg/motion` are copies of Blood's own packages, from
+github.com/anomalyco/blood at v0.0.24, without tests, simulators, examples and the Android and iOS hosts. They keep
+Blood's licence (`pkg/LICENSE`).
 
 They live here because Blood refuses project-local headers (wgpu-native) for fetched packages. Workspace
 packages are not checked that way, so review changes under `pkg/` like your own code.
@@ -19,4 +20,4 @@ Changes from upstream:
 | `ui/slab/slab.blood`, `ui/slab/field.blood` | Optional text selection background for single-line fields |
 | `ui/web/js/host.js` | Key mapping hook, frame hooks, Canvas 2D option, password fields and names for painted controls |
 | `ui/web/js/window.js` | Access to raw state |
-| `ui/web/js/render.js` | Open Mono, Canvas 2D choice |
+| `ui/web/js/render.js` | Geist Mono, Canvas 2D choice |

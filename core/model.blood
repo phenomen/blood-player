@@ -19,6 +19,8 @@ pub struct Track {
     /// Tags were read, or never will be.
     pub known: bool = false
     pub failed: bool = false
+    /// It failed because the player cannot decode its format.
+    pub unsupported: bool = false
     /// Had its turn since the list last started over.
     pub played: bool = false
 }
@@ -104,10 +106,6 @@ pub enum Cmd {
     Http { id: u64, method: str, url: str, headers: str, body: str }
     Read { id: u64, src: str, off: u64, len: u64 }
     Save
-    /// Puts text on the clipboard.
-    Copy { text: str }
-    /// Has the system install ffmpeg.
-    Install
 }
 
 pub struct Audio {
@@ -119,23 +117,8 @@ pub struct Audio {
     pub failed: u64 = 0
     pub lost: bool = false
     pub error: str = ""
-    /// It failed only because ffmpeg is missing.
-    pub lacks: bool = false
-}
-
-/// ffmpeg decodes what the player cannot. When a track needs it and it is missing, the player offers a way to get it.
-pub struct Helper {
-    pub open: bool = false
-    /// The user said LATER, which holds until the player is closed.
-    pub later: bool = false
-    pub busy: bool = false
-    pub copied: bool = false
-    /// The host can install it when asked.
-    pub installer: bool = false
-    /// Otherwise what to type on this system, when the host knows.
-    pub command: str = ""
-    /// Tracks that wait for it.
-    pub waiting: Vec<u64> = []
+    /// It failed because of its format.
+    pub unsupported: bool = false
 }
 
 @derive(Copy, Eq)
@@ -193,7 +176,6 @@ pub struct State {
     /// Where a file drag from outside hovers. Negative when none does.
     pub hover_x: f32 = -1.0
     pub hover_y: f32 = -1.0
-    pub helper: Helper = Helper {}
     pub notice: str = ""
     pub notice_until: u64 = 0
     pub now_ms: u64 = 0

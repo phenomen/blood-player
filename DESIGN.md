@@ -1,6 +1,6 @@
 ---
 name: Blood Player
-description: A compact music player in Blood's own near-black, red and Open Mono
+description: A compact music player in Blood's own near-black and red, set in Geist Mono
 colors:
   ground: "#0a0a0a"
   white: "#ffffff"
@@ -12,17 +12,17 @@ colors:
   rule: "#262626"
 typography:
   display:
-    fontFamily: "Open Mono, monospace"
+    fontFamily: "Geist Mono, monospace"
     fontSize: "22px"
     fontWeight: 400
     lineHeight: 1.3
   body:
-    fontFamily: "Open Mono, monospace"
+    fontFamily: "Geist Mono, monospace"
     fontSize: "11px"
     fontWeight: 400
     lineHeight: 1.3
   stamp:
-    fontFamily: "Open Mono, monospace"
+    fontFamily: "Geist Mono, monospace"
     fontSize: "11px"
     fontWeight: 700
     lineHeight: 1.3
@@ -113,16 +113,16 @@ components:
 
 **Creative North Star: "Blood's Own Player"**
 
-Blood Player looks like it came from Blood itself: near-black, one red, Open Mono, and red stamps for what matters. The panel stays put and a red light tells you what is on. Everything fits in a small window that sits in a corner while you do something else, so it has to be readable at a glance and quick to operate.
+Blood Player looks like it came from Blood itself: near-black, one red, Geist Mono, and red stamps for what matters. The panel stays put and a red light tells you what is on. Everything fits in a small window that sits in a corner while you do something else, so it has to be readable at a glance and quick to operate.
 
-It borrows from [blood-lang.org](https://blood-lang.org), piece by piece: the underlined tabs with a worn red line under the open one, the red stamp with dark bold capitals, the thin timeline with a round red handle, and white on red for selection. Everything else is flat rectangles, hairlines and one monospaced typeface. Playback controls sit at the top in the same order as classic Winamp, the five lists share one area below, and the open list's own actions run along the bottom.
+It borrows from [blood-lang.org](https://blood-lang.org), piece by piece: the underlined tabs with a red line under the open one, the red stamp with dark bold capitals, the thin timeline with a round red handle, and white on red for selection. Everything else is flat rectangles, hairlines and one monospaced typeface. Playback controls sit at the top in the same order as classic Winamp, the five lists share one area below, and the open list's own actions run along the bottom.
 
 The interface explicitly rejects four looks: streaming apps with cover grids and rounded cards, skeuomorphic Winamp skins, gamer neon with glows and gradients, and horror styling that plays on the name.
 
 **Key Characteristics:**
 
 - Near-black, white, greys and one red, all from Blood's site
-- Open Mono, regular everywhere and bold only on stamps, in two sizes
+- Geist Mono, regular everywhere and bold only on stamps, in two sizes
 - Flat fills; square corners except the 2px on stamps and keys and the round handles
 - Dense: 18px list rows, 20px keys, 8px side padding
 - Words for list actions, small pixel marks for playback
@@ -157,7 +157,7 @@ Use only these eight colors, all taken from Blood's site. The constants live in 
 
 ## Typography
 
-**Font:** Open Mono, Blood's own typeface, falling back to the system's monospaced font in the browser. The desktop versions look for an installed font when a title uses a script Open Mono lacks, such as Cyrillic. `tools/fonts.py` makes the files in `assets/` from the ones Blood's site uses.
+**Font:** Geist Mono, falling back to the system's monospaced font in the browser. It has Latin and Cyrillic itself, so titles in both come out at one size. The desktop versions look for an installed font when a title uses a script Geist Mono lacks, such as Greek or Japanese.
 
 One font does everything. Hierarchy comes from color, position and capitals, never from extra sizes. Bold is for stamps only. Sizes are points in the desktop versions and CSS pixels in the browser.
 
@@ -169,9 +169,9 @@ One font does everything. Hierarchy comes from color, position and capitals, nev
 
 ### Named Rules
 
-**The Cell Rule.** Every Open Mono character is 0.6 of the font size wide (6.6px at 11px), in both weights. The layout counts characters instead of measuring text, so a font with another width breaks truncation, button widths and the password dots.
+**The Cell Rule.** Every Geist Mono character is 0.6 of the font size wide (6.6px at 11px), in both weights. The layout counts characters instead of measuring text, so a font with another width breaks truncation, button widths and the password dots.
 
-**The Capitals Rule.** Capitals mark words that are part of the panel: actions (FILE, CLEAR, FORGET), fixed labels (VOL), list headings (SERVERS) and row states (ERROR, LIST). Titles, hints, field names and messages use sentence case.
+**The Capitals Rule.** Capitals mark words that are part of the panel: actions (FILE, CLEAR, FORGET), fixed labels (VOL), list headings (SERVERS) and row states (ERROR, UNSUPPORTED, LIST). Titles, hints, field names and messages use sentence case.
 
 ## Layout
 
@@ -185,11 +185,10 @@ The window stacks fixed bands around a flexible display and list. Drawing and hi
 | Tabs | 22px | Lists A to E, then the open list's total time or name at right |
 | Filter | 24px | Only when browsing a server |
 | List | The rest | 18px rows |
-| ffmpeg offer | 21px or 40px | Desktop only, with INSTALL or a command to COPY and a LATER action |
 | Actions | 22px | What can be done with the open list |
 
 - **Window:** opens at 320px by 320px and shrinks to 280px by 186px. Design at 320px first, then check the minimum.
-- **Short windows** hide the display and seek bar when the sign-in form or a full list row would be clipped. If the ffmpeg offer leaves too little room, the transport also folds away and the form gaps can shrink to 1px.
+- **Short windows** hide the display and seek bar when the sign-in form or a full list row would be clipped. In still shorter ones the transport also folds away and the form gaps can shrink to 1px.
 - **Clock and visualizer block:** 40% of the width, 112px to 640px.
 - **Browser:** the player fills small pages. When the page is wider than 400px and taller than 420px, it is limited to 400px by 560px and centered with a 1px rule-colored outline.
 - **Spacing:** 8px at the sides (`pad`), 6px inside words and fields (`inset`), 4px between form fields (`field-gap`), 2px between buttons (`button-gap`). Hairlines are 1px.
@@ -198,7 +197,7 @@ The window stacks fixed bands around a flexible display and list. Drawing and hi
 
 ## Elevation & Depth
 
-Everything sits on the ground color. Space separates the bands, with a hairline only above the bottom row and the ffmpeg offer. Selection fills a row, while focus frames a text field or inverts a word action.
+Everything sits on the ground color. Space separates the bands, with a hairline only above the bottom row. Selection fills a row, while focus frames a text field or inverts a word action.
 
 **The Same Plane Rule.** New screens replace the list area, as the server list, sign-in form and album list do. No dialogs, popovers or toasts over the panel. Notices take the place of the title and artist for 5 seconds.
 
@@ -208,7 +207,7 @@ Everything sits on the ground color. Space separates the bands, with a hairline 
 - **Borders** are 1px. Fields have a line-colored one, keys none. Use grey on hover, red for the field in use and for drop targets.
 - **Marks:** playback icons fit a grid up to 11px wide and 8px high and are built from whole-pixel rectangles, with stepped diagonals. No icon font, outlines or smooth curves.
 - **Bars:** seek and volume tracks are 2px high with a round 8px handle. Visualizer bars are 3px wide with a 1px gap.
-- **Worn line:** the line under the open tab is 2px with uneven edges, built from three whole-pixel rectangles.
+- **Tab lines:** the line under the open tab is 2px and red, the others' are 1px and grey.
 - **App icon:** the visualizer's bars, four of them in red on the ground color. `web/www/icon.svg` is the original and `tools/icon.py` draws it for Windows.
 
 ## Components
@@ -237,7 +236,7 @@ FILE and FOLDER open the pickers for the current playlist. Files and folders can
 
 - **Shape:** 18px high, as wide as the word plus 12px, with no border.
 - **Color:** white by default, grey for quiet ones (CLEAR, BACK).
-- **Stamp:** the main one (CONNECT, UNDO, INSTALL, COPY) is bold and dark on red, like the stamps on Blood's site. One at a time. The pair has 4.1:1 contrast, so keep stamps to one short bold word.
+- **Stamp:** the main one (CONNECT, UNDO) is bold and dark on red, like the stamps on Blood's site. One at a time. The pair has 4.1:1 contrast, so keep stamps to one short bold word.
 - Hover shows white text on red, and lights up a stamp. Press or keyboard focus shows dark text on white.
 - **Placement:** actions that add or continue at left, BACK and CLEAR at right.
 - **Busy:** CONNECT reads WAIT while signing in.
@@ -247,7 +246,7 @@ FILE and FOLDER open the pickers for the current playlist. Files and folders can
 
 Five fixed tabs, A to E, each with its track count. From 1000 tracks the count is in thousands (1k).
 
-- Every tab measures 40px by 22px and has a line of its own under it. The open tab's is red and worn, the others' 1px and grey.
+- Every tab measures 40px by 22px and has a line of its own under it. The open tab's is 2px and red, the others' 1px and grey.
 - The open tab is white and closed tabs are grey. The one whose list is playing has a red letter.
 - Hover shows a grey frame. A drop target shows a red one.
 
@@ -258,7 +257,7 @@ One line of text on the left and one fact on the right.
 - **Shape:** 18px high across the full width, with 8px side padding and no dividers.
 - Track numbers share a right-aligned column. Titles start at the same position, with 8px of space on either side. Numbers and durations use grey.
 - **Server lists:** saved servers show the name in white, the user in grey and FORGET at right. Albums show `Artist - Album` with the year at right, and the row that adds all music is red.
-- Selection uses white text on red. The current track carries a triangular marker and turns red when unselected. Failed tracks use grey and show ERROR in place of the duration, in red when unselected.
+- Selection uses white text on red. The current track carries a triangular marker and turns red when unselected. Failed tracks use grey and show ERROR in place of the duration, or UNSUPPORTED when the format is why, in red when unselected.
 - **Reordering:** a 2px red line shows where the row will land.
 - A 1px red frame marks the list that will receive dropped files.
 - **Empty:** one centered grey sentence. **Loading:** "Loading..." in the same place. **Error:** red, in the same place, or on the last row when the list has content.

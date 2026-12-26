@@ -7,8 +7,6 @@ struct Host {
     dirty_at: u64 = 0
     fed_ms: u64 = 0
     samples: Vec<f32> = []
-    window: u64 = 0
-    looked_at: u64 = 0
 }
 
 /// Carries out what the player asked for.
@@ -27,8 +25,6 @@ fn run_cmds(mut s: player.State, mut h: Host) needs { Sys } {
                 let _ = Sys.http(id, std.bytes.of_str(method), std.bytes.of_str(url), std.bytes.of_str(headers), std.bytes.of_str(body))
             }
             .Read { id, src, off, len } => Sys.read(id, std.bytes.of_str(src), off, len)
-            .Copy { text } => { let _ = Sys.copy(h.window, std.bytes.of_str(text)) }
-            .Install => Sys.install()
             .Save => if h.dirty_at == 0 { h.dirty_at = s.now_ms + 1 }
         }
     }
@@ -54,7 +50,7 @@ fn take_events(mut s: player.State, mut h: Host) -> bool needs { Sys } {
         let n = Sys.error(mut b)
         error = text(b, n)
     }
-    let a = player.Audio { gen: st[0], pos_ms: st[1], waiting: st[2] != 0, seek_done: st[3], ended: st[4], failed: st[5], lost: st[6] != 0, error, lacks: st[8] != 0 }
+    let a = player.Audio { gen: st[0], pos_ms: st[1], waiting: st[2] != 0, seek_done: st[3], ended: st[4], failed: st[5], lost: st[6] != 0, error, unsupported: st[8] != 0 }
     if s.on_audio(a) { changed = true }
 
     let m: [u64; 5] = [0; 5]
@@ -78,7 +74,6 @@ fn take_events(mut s: player.State, mut h: Host) -> bool needs { Sys } {
         let y = Sys.drop_y()
         let b = zeros(Sys.drop_len())
         let _ = Sys.drop_take(mut b)
-        // A negative x is a dialog's answer and names its pane.
         // A negative x is a dialog's answer and names its list.
         let pane = if x < 0.0 { (-1.0 - x).to_u64() } else { s.target(x.to_f32(), y.to_f32()) }
         Sys.scan(pane, b)
@@ -87,16 +82,6 @@ fn take_events(mut s: player.State, mut h: Host) -> bool needs { Sys } {
     let hy = Sys.hover_y().to_f32()
     if hx != s.hover_x || hy != s.hover_y { s.hover_x = hx; s.hover_y = hy; changed = true }
     if Sys.dialog_failed() != 0 { s.say("No file dialog here. Drop files instead."); changed = true }
-    match Sys.installed() {
-        1 => { s.helper_ready(); changed = true }
-        2 => { s.helper_failed(); changed = true }
-        _ => {}
-    }
-    // It may also arrive by the user's own hand while the offer stands.
-    if s.helper.open && !s.helper.busy && s.now_ms > h.looked_at + 1000 {
-        h.looked_at = s.now_ms
-        if Sys.ffmpeg() != 0 { s.helper_ready(); changed = true }
-    }
     if !s.notice.is_empty() && s.now_ms > s.notice_until { s.notice = ""; changed = true }
     changed
 }
@@ -158,10 +143,6 @@ fn start(mut s: player.State, mut h: Host) needs { Sys } {
     }
     if s.device.is_empty() { s.device = std.text.fmt_hex_u64(Sys.random(), 16) }
     s.rng = Sys.random()
-    s.helper.installer = Sys.installer() != 0
-    let line = zeros(200)
-    let line_n = Sys.setup_command(mut line)
-    s.helper.command = text(line, line_n)
     for _ in 0..player.viz.SIZE { h.samples.push(0.0) }
 }
 
@@ -202,8 +183,7 @@ pub fn main() -> u8 needs { std.sys.Env } {
             }
             // The toolkit has printed why. Without a window there is nothing to control the sound with.
             if r.open_error_count() > 0 { return 1 }
-            h.window = if headless { 0 } else { r.window_handle(ui.app.MAIN) }
-            Sys.turn(h.window)
+            Sys.turn(if headless { 0 } else { r.window_handle(ui.app.MAIN) })
             s.now_ms = r.now_ns() / 1000000
             if r.window(ui.app.MAIN) is .Some(info) { s.w = info.w; s.h = info.h }
             let changed = take_events(mut s, mut h)

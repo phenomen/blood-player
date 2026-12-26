@@ -43,10 +43,6 @@ pub enum Msg {
     Connect { pane: u64 }
     Filter { pane: u64, text: str }
     Sized { w: f32, h: f32 }
-    /// The three answers to the ffmpeg offer.
-    Install
-    CopyCommand
-    Later
 }
 
 fn shift(x: u64, by: i64, len: u64) -> u64 {
@@ -125,9 +121,6 @@ pub fn update(mut s: State, move m: Msg) {
         .Connect { pane } => s.connect(pane)
         .Filter { pane, text } => { s.panes[pane].filter = text; s.refilter(pane) }
         .Sized { w, h } => { s.w = w; s.h = h }
-        .Install => { if s.helper.installer && !s.helper.busy { s.helper.busy = true; s.cmds.push(.Install) } }
-        .CopyCommand => { if !s.helper.command.is_empty() { s.helper.copied = true; s.cmds.push(.Copy { text: s.helper.command.clone() }) } }
-        .Later => { s.helper.open = false; s.helper.later = true }
     }
     s.sync_next()
 }
@@ -152,6 +145,7 @@ fn State.source(s: State, src: str) -> Option<(str, str)> {
 pub fn State.play_id(mut s: State, id: u64) {
     let .Some((p, i)) = s.find(id) else { return }
     s.panes[p].tracks[i].failed = false
+    s.panes[p].tracks[i].unsupported = false
     let .Some((src, headers)) = s.source(s.panes[p].tracks[i].src) else {
         s.panes[p].tracks[i].failed = true
         s.say("The server for this track was removed.")
@@ -331,36 +325,13 @@ pub fn State.sync_next(mut s: State) {
     s.cmds.push(.Next { src, headers, dur_ms, gen })
 }
 
-fn State.fail_track(mut s: State, id: u64) {
-    if s.find(id) is .Some((p, i)) { s.panes[p].tracks[i].failed = true }
-}
-
-/// A track could not play without ffmpeg.
-fn State.lacks_helper(mut s: State, id: u64) {
-    if !s.helper.waiting.contains(id) { s.helper.waiting.push(id) }
-    if !s.helper.later { s.helper.open = true }
-}
-
-/// ffmpeg is there now: the tracks that waited for it are good again, and the first plays if nothing else does.
-pub fn State.helper_ready(mut s: State) {
-    let list = std.mem.take(mut s.helper.waiting)
-    s.helper.open = false
-    s.helper.busy = false
-    let first: u64 = 0
-    for id in list {
-        if s.find(id) is .Some((p, i)) {
-            s.panes[p].tracks[i].failed = false
-            if first == 0 { first = id }
-        }
-    }
-    if s.play.gen == 0 && first != 0 { s.play_id(first) }
-    s.say("ffmpeg is ready.")
-    s.sync_next()
-}
-
-pub fn State.helper_failed(mut s: State) {
-    s.helper.busy = false
-    s.say("ffmpeg was not installed.")
+/// Marks a track that did not play. Returns whether its format is why, which the row then says.
+fn State.fail_track(mut s: State, id: u64, unsupported: bool) -> bool {
+    let .Some((p, i)) = s.find(id) else { return false }
+    s.panes[p].tracks[i].failed = true
+    // A file picked in the browser is in its hands already, so only the format can stop it.
+    s.panes[p].tracks[i].unsupported = unsupported || s.panes[p].tracks[i].src.starts_with("web:")
+    s.panes[p].tracks[i].unsupported
 }
 
 /// What the engine reports each turn. Returns whether anything visible changed.
@@ -371,21 +342,19 @@ pub fn State.on_audio(mut s: State, move a: Audio) -> bool {
     if a.failed != 0 && a.failed != s.seen_err {
         s.seen_err = a.failed
         if a.failed == s.play.gen {
-            s.fail_track(s.play.track)
-            if a.lacks { s.lacks_helper(s.play.track) }
+            let told = s.fail_track(s.play.track, a.unsupported)
             let name = s.play.title.clone()
             let after = s.following()
             match after {
                 .Some(id) => { s.turn(id); s.play_id(id) }
                 .None => s.stop()
             }
-            s.say("$name: ${a.error}")
+            if !told { s.say("$name: ${a.error}") }
             s.sync_next()
             return true
         }
         if a.failed == s.play.next_gen {
-            s.fail_track(s.play.next)
-            if a.lacks { s.lacks_helper(s.play.next) }
+            let _ = s.fail_track(s.play.next, a.unsupported)
             s.play.next = 0
             s.play.next_gen = 0
             s.sync_next()

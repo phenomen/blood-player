@@ -8,7 +8,7 @@ Package {
         Dep { name: "ui.app", allow_ffi: true }
     ]
     ffi: .Some { value: Ffi {
-        symbols: ["bp_*", "blood_ui_drop_*", "blood_ui_clipboard_write"]
+        symbols: ["bp_*", "blood_ui_drop_*"]
         common: Link {
             c_sources: ["c/common.c", "c/net.c", "c/files.c", "c/audio.c", "c/miniaudio_impl.c"]
             include_dirs: ["c"]

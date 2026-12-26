@@ -21,16 +21,6 @@ extern service Sys {
     fn files_take(mut out: [u8]) -> u64 = "bp_files_take";
     fn dialog(folder: u64, pane: u64) = "bp_dialog_open";
     fn dialog_failed() -> u64 = "bp_dialog_failed";
-    /// ffmpeg can be started right now.
-    fn ffmpeg() -> u64 = "bp_ffmpeg_here";
-    /// This system has an installer the player may call.
-    fn installer() -> u64 = "bp_setup_can";
-    /// What the user would type to install it. Empty when unknown.
-    fn setup_command(mut out: [u8]) -> u64 = "bp_setup_command";
-    fn install() = "bp_setup_run";
-    /// 1 once after an install worked, 2 once after it did not.
-    fn installed() -> u64 = "bp_setup_done";
-    fn copy(host: u64, text: [u8]) -> u64 = "blood_ui_clipboard_write";
     fn config_dir(mut out: [u8]) -> u64 = "bp_config_dir";
     fn load(path: [u8], mut out: [u8]) -> u64 = "bp_load";
     fn save(path: [u8], data: [u8]) -> u64 = "bp_save_private";
