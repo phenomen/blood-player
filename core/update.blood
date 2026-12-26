@@ -5,9 +5,12 @@ pub enum Msg {
     Tap { then: Vec<Msg> }
     Toggle
     Play
+    Pause
     Stop
     Skip { by: i64 }
     Shuffle
+    /// On to the next of the three ways to end.
+    Loop
     Viz
     Scrub { ratio: f32 }
     ScrubEnd
@@ -42,6 +45,16 @@ pub enum Msg {
     Pass { pane: u64, text: str }
     Connect { pane: u64 }
     Filter { pane: u64, text: str }
+    /// Opens the page for playing together.
+    Stream { pane: u64 }
+    Host
+    HostEnd
+    JoinAt { text: str }
+    Join
+    Leave
+    CopyAddress
+    /// Nothing but a turn of the loop.
+    Tick
     Sized { w: f32, h: f32 }
 }
 
@@ -53,6 +66,12 @@ fn shift(x: u64, by: i64, len: u64) -> u64 {
     std.num.clamp(from + by, 0, last).to_u64()
 }
 
+/// What a guest may still do. Playlists and playback rest until it leaves.
+fn Msg.for_guests(m: Msg) -> bool {
+    m is .Tap { .. } | .Volume { .. } | .Louder { .. } | .Leave | .Tick | .Sized { .. }
+}
+
+fn stream_field() -> ui.Id { ui.Id.root().child("app").child("stream").child("r1").child("join") }
 fn login_field(row: str, name: str) -> ui.Id { ui.Id.root().child("app").child("login").child(row).child(name) }
 
 /// `update` for a host's event loop: also moves keyboard focus.
@@ -63,14 +82,21 @@ pub fn handle(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
 
 /// The only place the user's actions change anything.
 pub fn update(mut s: State, move m: Msg) {
+    if s.locked() && !m.for_guests() { return }
     match move m {
         .Tap { then } => { for x in move then { update(mut s, x) }; if s.focus_on is .None { s.focus_on = .Some(ui.Id.none()) } }
         .Toggle => s.toggle()
         // Like the key on a deck: starts, resumes, or takes the track from the top.
-        .Play => if s.play.gen != 0 && !s.play.paused { s.play_id(s.play.track) } else { s.toggle() }
+        .Play => if s.play.gen != 0 && !s.play.paused && !s.play.hold { s.play_id(s.play.track) } else { s.toggle() }
+        // Unlike a toggle, it never starts a track that waits for the guests.
+        .Pause => if s.play.hold && !s.play.paused { s.play.paused = true } else { s.toggle() }
         .Stop => { let id = s.play.track; s.stop(); s.last = id }
         .Skip { by } => s.skip(by)
         .Shuffle => { s.shuffle = !s.shuffle; s.play.next = 0; s.save() }
+        .Loop => {
+            s.loops = match s.loops { .Off => Loop.List, .List => Loop.One, .One => Loop.Off }
+            s.save()
+        }
         .Viz => { s.viz.kind = if s.viz.kind == .Bars { .Wave } else { .Bars }; s.save() }
         .Scrub { ratio } => {
             if s.play.gen != 0 && s.play.dur_ms > 0 { s.play.scrub = .Some((s.play.dur_ms.to_f32() * std.f32.clamp(ratio, 0.0, 1.0)).to_u64()) }
@@ -120,6 +146,19 @@ pub fn update(mut s: State, move m: Msg) {
         .Pass { pane, text } => s.panes[pane].pass = text
         .Connect { pane } => s.connect(pane)
         .Filter { pane, text } => { s.panes[pane].filter = text; s.refilter(pane) }
+        .Stream { pane } => {
+            s.focus = pane
+            s.panes[pane].panel = .Stream
+            s.stream.error = ""
+            if s.stream.role == .Off { s.focus_on = .Some(stream_field()) }
+        }
+        .Host => s.host()
+        .HostEnd => s.unhost()
+        .JoinAt { text } => s.stream.join = text
+        .Join => s.join()
+        .Leave => s.leave("")
+        .CopyAddress => s.copy_address()
+        .Tick => {}
         .Sized { w, h } => { s.w = w; s.h = h }
     }
     s.sync_next()
@@ -157,11 +196,13 @@ pub fn State.play_id(mut s: State, id: u64) {
     s.last = 0
     let dur_ms = s.panes[p].tracks[i].dur_ms
     let vol = s.volume
-    s.play = Play { gen, track: id, at: i, pane: p, dur_ms, waiting: true, since: s.now_ms, seek_seq: s.play.seek_seq, seek_done: s.play.seek_seq }
+    // Everyone downloads it first.
+    let hold = s.stream.role == .Host && s.stream.crowd.count > 0
+    s.play = Play { gen, track: id, at: i, pane: p, hold, dur_ms, waiting: true, since: s.now_ms, seek_seq: s.play.seek_seq, seek_done: s.play.seek_seq }
     s.play.title = s.panes[p].tracks[i].title.clone()
     s.play.artist = s.panes[p].tracks[i].artist.clone()
     s.cmds.push(.Volume { v: vol.to_f64() })
-    s.cmds.push(.Pause { on: false })
+    s.cmds.push(.Pause { on: hold })
     s.cmds.push(.Play { src, headers, start_ms: 0, dur_ms, gen })
 }
 
@@ -189,6 +230,12 @@ pub fn State.stop(mut s: State) {
 }
 
 fn State.toggle(mut s: State) {
+    // Starts without the guests that are still downloading.
+    if s.play.gen != 0 && s.play.hold {
+        s.play.paused = false
+        s.let_go()
+        return
+    }
     if s.play.gen != 0 {
         s.play.paused = !s.play.paused
         s.play.since = s.now_ms
@@ -217,16 +264,22 @@ fn State.random(mut s: State, n: u64) -> u64 {
 
 /// What plays after the current track: one that has not had its turn, or any once all have.
 /// The answer holds until the lists change, so a shuffled list does not reshuffle every frame.
-fn State.following(mut s: State) -> Option<u64> {
+/// `alone` is when the track ends by itself, which is where looping one track differs from skipping.
+fn State.following(mut s: State, alone: bool) -> Option<u64> {
+    if alone && s.loops == .One && s.find(s.play.track) is .Some((op, oi)) {
+        if !s.panes[op].tracks[oi].failed { return .Some(s.play.track) }
+    }
     let p = s.play.pane
     // Where the current track is, or just before the one that took its place.
-    let from = s.play.at + s.panes[p].tracks.len()
+    let from = std.num.min(s.play.at, s.panes[p].tracks.len())
     if s.find(s.play.track) is .Some((fp, fi)) { p = fp; from = fi + 1 }
     let n = s.panes[p].tracks.len()
     let fresh: Vec<u64> = []
     let again: Vec<u64> = []
     let same = false
     for k in 0..n {
+        // In order and without a loop, the end of the list is the end.
+        if s.loops == .Off && !s.shuffle && from + k >= n { break }
         let i = (from + k) % n
         if s.panes[p].tracks[i].failed { continue }
         let id = s.panes[p].tracks[i].id
@@ -234,6 +287,7 @@ fn State.following(mut s: State) -> Option<u64> {
         else if s.panes[p].tracks[i].played { again.push(id) }
         else { fresh.push(id) }
     }
+    if s.loops == .Off { again = []; same = false }
     // A list of one repeats itself.
     if again.is_empty() && same { again.push(s.play.track) }
     let list = if fresh.is_empty() { again } else { fresh }
@@ -245,6 +299,7 @@ fn State.following(mut s: State) -> Option<u64> {
 
 /// Before a track plays by itself: when it already had its turn, all did, so the list starts over.
 fn State.turn(mut s: State, id: u64) {
+    if id == s.play.track { return }
     if s.find(id) is .Some((p, i)) { if s.panes[p].tracks[i].played { s.start_over(p) } }
 }
 
@@ -273,7 +328,7 @@ fn State.skip(mut s: State, by: i64) {
     // Back returns to the start first, as every player does.
     if by < 0 && s.play.pos_ms > 3000 { s.seek(0); return }
     if by > 0 {
-        match s.following() {
+        match s.following(false) {
             .Some(id) => { s.turn(id); s.play_id(id) }
             .None => s.stop()
         }
@@ -302,20 +357,26 @@ fn State.set_volume(mut s: State, v: f32) {
     s.save()
 }
 
-/// Keeps the engine's queued track equal to whatever follows the current one now.
+/// Keeps the engine's queued track equal to whatever follows the current one now. With guests it is only
+/// announced until all of them have it.
 pub fn State.sync_next(mut s: State) {
-    if s.play.gen == 0 { return }
+    if s.play.gen == 0 || s.led() { return }
     if s.find(s.play.track) is .Some((p, i)) { s.play.pane = p; s.play.at = i }
-    let want = s.following() ?? 0
-    if want == s.play.next { return }
-    s.play.next = want
-    let gen = s.next_gen
-    s.next_gen += 1
-    s.play.next_gen = gen
+    let want = s.following(true) ?? 0
+    let news = want != s.play.next
+    if news {
+        s.play.next = want
+        s.play.next_gen = s.next_gen
+        s.next_gen += 1
+    }
+    let ready = want != 0 && s.all_have(s.play.next_gen, s.stream.crowd.next, s.stream.crowd.next_done)
+    if ready == s.play.queued && (!ready || !news) { return }
+    s.play.queued = ready
+    let gen = s.play.next_gen
     let src = ""
     let headers = ""
     let dur_ms: u64 = 0
-    if s.find(want) is .Some((p, i)) {
+    if ready && s.find(want) is .Some((p, i)) {
         dur_ms = s.panes[p].tracks[i].dur_ms
         match s.source(s.panes[p].tracks[i].src) {
             .Some((a, b)) => { src = a; headers = b }
@@ -336,6 +397,7 @@ fn State.fail_track(mut s: State, id: u64, unsupported: bool) -> bool {
 
 /// What the engine reports each turn. Returns whether anything visible changed.
 pub fn State.on_audio(mut s: State, move a: Audio) -> bool {
+    if s.led() { return s.guest_audio(a) }
     if s.play.gen == 0 { return false }
     let old_ms = s.play.pos_ms
     let old_wait = s.play.waiting
@@ -344,7 +406,7 @@ pub fn State.on_audio(mut s: State, move a: Audio) -> bool {
         if a.failed == s.play.gen {
             let told = s.fail_track(s.play.track, a.unsupported)
             let name = s.play.title.clone()
-            let after = s.following()
+            let after = s.following(true)
             match after {
                 .Some(id) => { s.turn(id); s.play_id(id) }
                 .None => s.stop()
@@ -357,6 +419,7 @@ pub fn State.on_audio(mut s: State, move a: Audio) -> bool {
             let _ = s.fail_track(s.play.next, a.unsupported)
             s.play.next = 0
             s.play.next_gen = 0
+            s.play.queued = false
             s.sync_next()
             return true
         }
@@ -371,6 +434,7 @@ pub fn State.on_audio(mut s: State, move a: Audio) -> bool {
         s.play.track = id
         s.play.next = 0
         s.play.next_gen = 0
+        s.play.queued = false
         s.play.scrub = .None
         s.play.since = s.now_ms
         if s.find(s.play.track) is .Some((p, i)) {
@@ -385,7 +449,12 @@ pub fn State.on_audio(mut s: State, move a: Audio) -> bool {
     s.play.waiting = a.waiting || a.gen != s.play.gen
     s.play.seek_done = a.seek_done
     if a.gen == s.play.gen && a.seek_done >= s.play.seek_seq { s.play.pos_ms = a.pos_ms }
-    if a.ended == s.play.gen && a.seek_done >= s.play.seek_seq { s.stop(); return true }
+    if a.ended == s.play.gen && a.seek_done >= s.play.seek_seq {
+        let id = s.play.next
+        // The next track was still being downloaded somewhere.
+        if id != 0 && !s.play.queued { s.turn(id); s.play_id(id); s.sync_next() } else { s.stop() }
+        return true
+    }
     moved || s.play.waiting != old_wait || s.play.pos_ms / 100 != old_ms / 100
 }
 
@@ -405,7 +474,7 @@ pub fn State.add(mut s: State, pane: u64, move tracks: Vec<Track>) {
     s.panes[pane].undo = []
     s.panes[pane].panel = .Tracks
     s.focus = pane
-    if s.play.gen == 0 { s.play_id(if s.shuffle { first + s.random(s.next_id - first) } else { first }) }
+    if s.play.gen == 0 && !s.locked() { s.play_id(if s.shuffle { first + s.random(s.next_id - first) } else { first }) }
     s.sync_next()
     s.probe_more()
     s.save()
@@ -413,6 +482,7 @@ pub fn State.add(mut s: State, pane: u64, move tracks: Vec<Track>) {
 
 /// Files the host found, in playing order. `names` may be empty; web files carry one each.
 pub fn State.add_files(mut s: State, pane: u64, paths: Vec<str>, names: Vec<str>) {
+    if s.locked() { s.say("Disconnect first to add music."); return }
     let out: Vec<Track> = []
     for i in 0..paths.len() {
         let name = if i < names.len() { names[i].clone() } else { paths[i].clone() }
@@ -502,7 +572,7 @@ fn State.press(mut s: State, p: u64, y: f32, clicks: u32, x_abs: f32, y_abs: f32
         }
         .Servers => { if i < s.servers.len() { s.panes[p].pick = i; s.open_server(p, i) } }
         .Albums => { if i < s.panes[p].shown.len() { s.panes[p].pick = i; s.open_album(p) } }
-        .Login => {}
+        .Login | .Stream => {}
     }
 }
 
@@ -534,7 +604,7 @@ fn State.rows(s: State, p: u64) -> u64 {
         .Tracks => s.panes[p].tracks.len()
         .Servers => s.servers.len()
         .Albums => s.panes[p].shown.len()
-        .Login => 0
+        .Login | .Stream => 0
     }
 }
 pub fn State.max_scroll(s: State, p: u64) -> f32 {
@@ -577,6 +647,7 @@ fn State.enter(mut s: State) {
         .Servers => s.open_server(p, s.panes[p].pick)
         .Albums => s.open_album(p)
         .Login => s.connect(p)
+        .Stream => s.join()
     }
 }
 
@@ -601,7 +672,10 @@ fn State.back(mut s: State, p: u64) {
     s.calls.retain { c => !c.ask.is_for(p) }
 }
 fn Ask.is_for(a: Ask, p: u64) -> bool {
-    match a { .Find { pane } | .Login { pane } | .Albums { pane } | .Tracks { pane } => pane == p }
+    match a {
+        .Find { pane } | .Login { pane } | .Albums { pane } | .Tracks { pane } => pane == p
+        .State | .Told => false
+    }
 }
 
 fn State.request(mut s: State, ask: Ask, method: str, move url: str, token: str, move body: str, server: str, name: str, tries: u64) {
@@ -674,6 +748,8 @@ pub fn State.on_http(mut s: State, id: u64, status: u64, body: str) {
     if k == NONE { return }
     let c = s.calls.remove(k) catch { NotFound => return }
     match c.ask {
+        .State => s.on_state(status, body)
+        .Told => {}
         .Find { pane } => s.found(pane, c, status, body)
         .Login { pane } => {
             s.panes[pane].busy = false

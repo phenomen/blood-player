@@ -181,14 +181,14 @@ The window stacks fixed bands around a flexible display and list. Drawing and hi
 | --- | --- | --- |
 | Display | 18% of the window, 66px to 200px | Clock over the visualizer at left; title, artist and volume at right |
 | Seek bar | 12px | Position, across the full width |
-| Transport | 28px | Previous, play, pause, stop, next, a gap, order or shuffle, then the track length at right |
+| Transport | 28px | Previous, play, pause, stop, next, a gap, order or shuffle, loop, then the track length at right |
 | Tabs | 22px | Lists A to E, then the open list's total time or name at right |
 | Filter | 24px | Only when browsing a server |
 | List | The rest | 18px rows |
 | Actions | 22px | What can be done with the open list |
 
 - **Window:** opens at 320px by 320px and shrinks to 280px by 186px. Design at 320px first, then check the minimum.
-- **Short windows** hide the display and seek bar when the sign-in form or a full list row would be clipped. In still shorter ones the transport also folds away and the form gaps can shrink to 1px.
+- **Short windows** hide the display and seek bar when the sign-in form, the stream page or a full list row would be clipped. In still shorter ones the transport also folds away and the form gaps can shrink to 1px.
 - **Clock and visualizer block:** 40% of the width, 112px to 640px.
 - **Browser:** the player fills small pages. When the page is wider than 400px and taller than 420px, it is limited to 400px by 560px and centered with a 1px rule-colored outline.
 - **Spacing:** 8px at the sides (`pad`), 6px inside words and fields (`inset`), 4px between form fields (`field-gap`), 2px between buttons (`button-gap`). Hairlines are 1px.
@@ -225,14 +225,16 @@ Bare marks control playback and play order.
 - Each key measures 28px by 20px and shows only its mark.
 - Playback marks are white when a track is loaded and grey when nothing is loaded. Play is red, except while paused, when it turns white and Pause turns red.
 - **Order or shuffle:** one button that shows the current mode. Two parallel arrows in white mean in order; two crossing arrows in red mean shuffle. The mark changes along with the color, so color is never the only sign.
+- **Loop:** three marks. An arrow against a wall in white means the music ends with the list, two arrows chasing each other in red mean the list repeats, and the same with a 1 inside means one track repeats.
 - Hover shows a grey frame.
+- **Connected players:** all of these, the tabs and their numbers turn line-colored and no longer react. The seek bar loses its handle.
 - Every button has a spoken name, such as "Previous".
 
 ### Word actions
 
 Plain capitals along the bottom that act on the open list.
 
-FILE and FOLDER open the pickers for the current playlist. Files and folders can also be dropped onto the window or a playlist tab.
+FILE and FOLDER open the pickers for the current playlist. JELLYFIN and STREAM open their pages. STREAM is red while hosting. Files and folders can also be dropped onto the window or a playlist tab.
 
 - **Shape:** 18px high, as wide as the word plus 12px, with no border.
 - **Color:** white by default, grey for quiet ones (CLEAR, BACK).
@@ -258,6 +260,7 @@ One line of text on the left and one fact on the right.
 - Track numbers share a right-aligned column. Titles start at the same position, with 8px of space on either side. Numbers and durations use grey.
 - **Server lists:** saved servers show the name in white, the user in grey and FORGET at right. Albums show `Artist - Album` with the year at right, and the row that adds all music is red.
 - Selection uses white text on red. The current track carries a triangular marker and turns red when unselected. Failed tracks use grey and show ERROR in place of the duration, or UNSUPPORTED when the format is why, in red when unselected.
+- **Players:** while hosting, the current track has a 5px square per connected player left of its duration, 2px apart. Filled means downloaded, an outline means not yet. More than 12 players show as a count, such as 9/15.
 - **Reordering:** a 2px red line shows where the row will land.
 - A 1px red frame marks the list that will receive dropped files.
 - **Empty:** one centered grey sentence. **Loading:** "Loading..." in the same place. **Error:** red, in the same place, or on the last row when the list has content.
@@ -268,6 +271,12 @@ One line of text on the left and one fact on the right.
 - **Names:** in the sign-in form, grey names sit in a 64px column to the left. The filter shows its name in grey inside the field.
 - **Width:** up to 320px in the sign-in form, full width for the filter.
 - **Errors:** red text below the form, wrapped, never in the field.
+
+### Stream page
+
+- **Not connected:** an address field like the sign-in form's, with a CONNECT stamp and HOST.
+- **Hosting:** one white line on how it goes, then the internet and local addresses beside grey names, then what to do next in grey. COPY is the stamp.
+- **Connected:** the page stays until DISCONNECT. The display with the volume shows at every window size.
 
 ### Seek and volume bars
 

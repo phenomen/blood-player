@@ -1,0 +1,568 @@
+/// Playing together: one player hosts, the others follow what it plays. The host's C side answers HTTP on
+/// `PORT`; everything here is what is said there and what a guest does about it.
+///
+/// A guest asks `state` again and again. The host holds each question until something changes, so news
+/// arrives at once. Tracks come from the same place, under names the host makes up for them. A guest
+/// downloads a track whole before it plays it, and the host starts one only when every guest has it.
+namespace player
+
+/// Reads like BLOOD.
+pub const PORT: u64 = 31005
+const CODE_LEN: u64 = 6
+/// Without letters and digits that look alike.
+const CODE_CHARS: str = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+/// How far the host's own position may stray from what it told guests, and for how long, before it tells
+/// them again. Sound cards report in steps, so a moment's difference means nothing.
+const TELL_MS: u64 = 120
+const TELL_AFTER_MS: u64 = 1000
+/// How far a guest may be off before it jumps.
+const DRIFT_MS: u64 = 400
+/// This close to a track's end, a guest changes tracks by itself instead of being cut off.
+const TAIL_MS: u64 = 3000
+const RETRY_MS: u64 = 2000
+
+@derive(Copy, Eq)
+pub enum Role { Off, Host, Guest }
+
+/// What the host's port is doing.
+@derive(Copy, Eq)
+pub enum Port { Opening, Open, Failed }
+/// Whether the router lets the internet in. `Shared` means the provider's address is not the host's alone.
+@derive(Copy, Eq)
+pub enum Router { Asking, Open, Closed, Shared }
+
+/// What the host plays. This is what guests read.
+@derive(std.Json)
+pub struct OnAir {
+    /// Names this playback. 0 is silence.
+    pub gen: u64 = 0
+    pub pos_ms: u64 = 0
+    pub dur_ms: u64 = 0
+    pub title: str = ""
+    pub artist: str = ""
+    pub paused: bool = false
+    /// Sound is coming out, so the position grows.
+    pub moving: bool = false
+    pub next_gen: u64 = 0
+    /// Everyone has the next track, so it follows without a break.
+    pub next_set: bool = false
+    pub next_ms: u64 = 0
+    pub next_title: str = ""
+    pub next_artist: str = ""
+}
+
+/// An answer to `state`: what is on air, wrapped by the host's C side.
+@derive(std.Json)
+pub struct News {
+    pub v: u64 = 0
+    /// How old `s.pos_ms` was when the answer left.
+    pub age: u64 = 0
+    /// Names of the two tracks, empty when there are none.
+    pub cur: str = ""
+    pub next: str = ""
+    pub s: OnAir = OnAir {}
+}
+
+/// The guests, and who is done downloading what: a bit each, in an order that lasts.
+@derive(Copy, Eq)
+pub struct Crowd {
+    pub count: u64 = 0
+    pub cur: u64 = 0
+    pub cur_done: u64 = 0
+    pub next: u64 = 0
+    pub next_done: u64 = 0
+}
+
+/// A track this guest is done with: where it is, or an empty path when it could not be had.
+struct Kept { name: str, path: str }
+
+pub struct Stream {
+    pub role: Role = .Off
+    // Hosting.
+    pub code: str = ""
+    pub port: Port = .Opening
+    pub router: Router = .Asking
+    pub crowd: Crowd = Crowd {}
+    pub lan: str = ""
+    pub wan: str = ""
+    pub why: str = ""
+    told: str = ""
+    told_ms: u64 = 0
+    told_at: u64 = 0
+    told_moving: bool = false
+    off_since: u64 = 0
+    // Listening.
+    /// The host's address as typed.
+    pub join: str = ""
+    /// `host:port/CODE`.
+    pub base: str = ""
+    pub error: str = ""
+    /// The host has answered.
+    pub live: bool = false
+    pub lost: bool = false
+    me: str = ""
+    retry_at: u64 = 0
+    news: News = News {}
+    news_at: u64 = 0
+    /// The host's names for what plays here now, what follows, and what this guest left on its own.
+    cur: u64 = 0
+    next: u64 = 0
+    left: u64 = 0
+    /// Their files. A host that restarted counts from the beginning again, so numbers alone do not do.
+    cur_file: str = ""
+    next_file: str = ""
+    /// The engine has the current track. Until then it is being downloaded.
+    pub loaded: bool = false
+    /// The position is to be compared with the host's, once.
+    check: bool = false
+    kept: Vec<Kept> = []
+    /// The download that runs now.
+    fetching: str = ""
+    fetch_id: u64 = 0
+}
+
+/// Connected, or about to be: until this player leaves, only the volume is its own.
+pub fn State.locked(s: State) -> bool { s.stream.role == .Guest }
+/// What the open tab shows. A guest stays on the page it connected from.
+pub fn State.page(s: State, p: u64) -> Panel { if s.locked() { .Stream } else { s.panes[p].panel } }
+/// Someone else decides what plays.
+pub fn State.led(s: State) -> bool { s.stream.role == .Guest && s.stream.live }
+
+/// `host:port/CODE` from an address as typed, or nothing when the code is missing.
+pub fn stream_base(typed: str) -> Option<str> {
+    let t = typed.trim().clone()
+    let cut = t.find("://") catch { NotFound => NONE }
+    if cut != NONE { t = t[cut + 3..t.len()].clone() }
+    let slash = t.find("/") catch { NotFound => return .None }
+    let host = t[0..slash].clone()
+    let code = ""
+    for i in slash + 1..t.len() {
+        let b = t.byte(i)
+        if b == '/' { break }
+        // It goes into a request as it is.
+        if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z') { return .None }
+        code.push(t[i..i + 1])
+    }
+    if host.is_empty() || code.is_empty() { return .None }
+    for i in 0..host.len() {
+        let b = host.byte(i)
+        if b <= ' ' || b == '@' || b == '?' || b == '#' || b == '\\' || b == '%' { return .None }
+    }
+    // An IPv6 address has colons of its own, inside brackets.
+    let colon = false
+    for i in 0..host.len() { if host.byte(i) == ':' { colon = true } else if host.byte(i) == ']' { colon = false } }
+    if !colon { host.push(":$PORT") }
+    .Some("$host/${upper(code)}")
+}
+fn upper(s: str) -> str {
+    let out = ""
+    let from = "abcdefghijklmnopqrstuvwxyz"
+    let to = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    for i in 0..s.len() {
+        let k = from.find(s[i..i + 1]) catch { NotFound => NONE }
+        if k == NONE { out.push(s[i..i + 1]) } else { out.push(to[k..k + 1]) }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- hosting
+
+fn State.host(mut s: State) {
+    if s.stream.role != .Off || s.web { return }
+    if s.stream.code.is_empty() {
+        for _ in 0..CODE_LEN {
+            let k = s.random(CODE_CHARS.len())
+            s.stream.code.push(CODE_CHARS[k..k + 1])
+        }
+        s.save()
+    }
+    s.stream.role = .Host
+    s.stream.port = .Opening
+    s.stream.router = .Asking
+    s.stream.crowd = Crowd {}
+    s.stream.lan = ""
+    s.stream.wan = ""
+    s.stream.error = ""
+    s.stream.told = ""
+    s.cmds.push(.Share { on: true, port: PORT, code: s.stream.code.clone() })
+}
+fn State.unhost(mut s: State) {
+    if s.stream.role != .Host { return }
+    s.stream.role = .Off
+    s.cmds.push(.Share { on: false, port: PORT, code: "" })
+    s.settle()
+}
+
+/// How the port and the router are doing. Returns whether anything changed.
+pub fn State.on_share(mut s: State, port: Port, router: Router, crowd: Crowd, move lan: str, move wan: str, move why: str) -> bool {
+    if s.stream.role != .Host { return false }
+    if port == .Failed {
+        s.stream.role = .Off
+        s.stream.error = "Could not open port $PORT. $why"
+        s.cmds.push(.Share { on: false, port: PORT, code: "" })
+        s.settle()
+        return true
+    }
+    let same = s.stream.port == port && s.stream.router == router && s.stream.crowd == crowd && s.stream.lan == lan && s.stream.wan == wan
+    s.stream.port = port
+    s.stream.router = router
+    s.stream.crowd = crowd
+    s.stream.lan = lan
+    s.stream.wan = wan
+    !same
+}
+
+fn everyone(count: u64) -> u64 { if count >= 64 { NONE } else { (1 << count) - 1 } }
+/// Whether nobody needs a playback's file any more.
+fn State.all_have(s: State, gen: u64, of: u64, done: u64) -> bool {
+    s.stream.role != .Host || s.stream.crowd.count == 0 || gen == of && done == everyone(s.stream.crowd.count)
+}
+/// For each guest, whether it has the current track.
+pub fn State.have_current(s: State) -> Vec<bool> {
+    let out: Vec<bool> = []
+    if s.stream.role != .Host || s.play.gen == 0 { return out }
+    let c = s.stream.crowd
+    for i in 0..std.num.min(c.count, 64) { out.push(c.cur == s.play.gen && c.cur_done >> i & 1 == 1) }
+    out
+}
+/// How many guests are still downloading the current track.
+pub fn State.behind(s: State) -> u64 {
+    let n: u64 = 0
+    for x in s.have_current() { if !x { n += 1 } }
+    n
+}
+/// Starts a track that waited for the guests, once it need not wait any more, and queues the next one likewise.
+fn State.settle(mut s: State) {
+    if s.play.gen != 0 && s.play.hold && s.all_have(s.play.gen, s.stream.crowd.cur, s.stream.crowd.cur_done) { s.let_go() }
+    if s.play.next != 0 && s.play.queued != s.all_have(s.play.next_gen, s.stream.crowd.next, s.stream.crowd.next_done) { s.sync_next() }
+}
+fn State.let_go(mut s: State) {
+    s.play.hold = false
+    s.play.since = s.now_ms
+    if !s.play.paused { s.cmds.push(.Pause { on: false }) }
+}
+
+/// The address to hand out: the public one when it is known to work, else the one for this network.
+pub fn State.stream_address(s: State, public: bool) -> str {
+    let ip = if public { s.stream.wan.clone() } else { s.stream.lan.clone() }
+    if ip.is_empty() { "" } else { "$ip:$PORT/${s.stream.code}" }
+}
+fn State.copy_address(mut s: State) {
+    let a = s.stream_address(s.stream.router == .Open)
+    if a.is_empty() { a = s.stream_address(false) }
+    if a.is_empty() { return }
+    s.say("Copied $a")
+    s.cmds.push(.Copy { text: a })
+}
+
+fn State.on_air(s: State) -> OnAir {
+    if s.play.gen == 0 { return OnAir {} }
+    let a = OnAir {
+        gen: s.play.gen, pos_ms: s.play.pos_ms, dur_ms: s.play.dur_ms, title: s.play.title.clone(), artist: s.play.artist.clone()
+        paused: s.play.paused, moving: s.sounding()
+    }
+    if s.play.next != 0 && s.find(s.play.next) is .Some((p, i)) {
+        a.next_gen = s.play.next_gen
+        a.next_set = s.play.queued
+        a.next_ms = s.panes[p].tracks[i].dur_ms
+        a.next_title = s.panes[p].tracks[i].title.clone()
+        a.next_artist = s.panes[p].tracks[i].artist.clone()
+    }
+    a
+}
+fn State.source_of(s: State, id: u64) -> (str, str) {
+    let .Some((p, i)) = s.find(id) else { return ("", "") }
+    s.source(s.panes[p].tracks[i].src) ?? ("", "")
+}
+
+/// Tells guests when something changed or the position is not where they think it is.
+fn State.broadcast(mut s: State) {
+    let a = s.on_air()
+    let is = "${a.gen} ${a.next_gen} ${a.next_set} ${a.paused} ${a.moving} ${s.play.seek_seq} ${a.dur_ms} ${a.next_ms} ${a.title}\n${a.artist}\n${a.next_title}\n${a.next_artist}"
+    let want = s.stream.told_ms + (if s.stream.told_moving { s.now_ms - s.stream.told_at } else { 0 })
+    if is == s.stream.told {
+        if apart(want, a.pos_ms) <= TELL_MS { s.stream.off_since = 0; return }
+        if s.stream.off_since == 0 { s.stream.off_since = s.now_ms }
+        if s.now_ms < s.stream.off_since + TELL_AFTER_MS { return }
+    }
+    s.stream.off_since = 0
+    s.stream.told = is
+    s.stream.told_ms = a.pos_ms
+    s.stream.told_at = s.now_ms
+    s.stream.told_moving = a.moving
+    // A playing track that was removed from its list has no source here. The host's C side still knows it.
+    let (src, headers) = if a.gen != 0 { s.source_of(s.play.track) } else { ("", "") }
+    let (next, next_headers) = if a.next_gen != 0 { s.source_of(s.play.next) } else { ("", "") }
+    let state = std.json.encode(a)
+    s.cmds.push(.Air { gen: a.gen, src, headers, dur_ms: a.dur_ms, next_gen: a.next_gen, next, next_headers, next_ms: a.next_ms, state })
+}
+fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+// ---------------------------------------------------------------- listening
+
+fn State.join(mut s: State) {
+    if s.stream.role != .Off || s.web { return }
+    let .Some(base) = stream_base(s.stream.join) else {
+        s.stream.error = if s.stream.join.trim().is_empty() { "Enter the address the GM gave you." } else { "The address has to end with its code, like 1.2.3.4:$PORT/K7QF2M." }
+        return
+    }
+    s.stream.role = .Guest
+    s.stream.base = base
+    s.stream.error = ""
+    s.stream.live = false
+    s.stream.lost = false
+    s.stream.news = News {}
+    s.stream.cur = 0
+    s.stream.next = 0
+    s.stream.left = 0
+    s.stream.loaded = false
+    s.stream.kept = []
+    s.stream.fetching = ""
+    s.stream.me = std.text.fmt_hex_u64(s.random(NONE), 16)
+    s.save()
+    s.ask_state()
+}
+fn State.leave(mut s: State, why: str) {
+    if s.stream.role != .Guest { return }
+    if s.stream.live {
+        s.stop()
+        s.tell("bye?id=${s.stream.me}")
+    }
+    s.stream.role = .Off
+    s.stream.live = false
+    s.stream.error = why.clone()
+    s.calls.retain { c => !(c.ask is .State) }
+    if !s.stream.fetching.is_empty() { s.fetch("") }
+}
+/// Says something to the host that needs no answer.
+fn State.tell(mut s: State, what: str) {
+    let id = s.next_call
+    s.next_call += 1
+    let url = "http://${s.stream.base}/$what"
+    s.calls.push(Call { id, ask: .Told, url: url.clone() })
+    s.cmds.push(.Http { id, method: "GET", url, headers: "", body: "" })
+}
+/// The names of the tracks this guest is done with.
+fn State.have(s: State) -> str {
+    let out = ""
+    for k in s.stream.kept {
+        if !out.is_empty() { out.push(",") }
+        out.push(k.name)
+    }
+    out
+}
+fn State.ask_state(mut s: State) {
+    let id = s.next_call
+    s.next_call += 1
+    let url = "http://${s.stream.base}/state?v=${s.stream.news.v}&id=${s.stream.me}&have=${s.have()}"
+    s.calls.push(Call { id, ask: .State, url: url.clone() })
+    s.cmds.push(.Http { id, method: "GET", url, headers: "", body: "" })
+}
+
+fn State.on_state(mut s: State, status: u64, body: str) {
+    if s.stream.role != .Guest { return }
+    let bad = false
+    if status == 200 {
+        let n = std.json.decode<News>(body) catch { std.json.Bad { .. } => { bad = true; News {} } }
+        if !bad {
+            if !s.stream.live { s.stop() }
+            // What went wrong may go right now that the host is back.
+            if s.stream.lost {
+                if s.play.gen == 0 { s.stream.cur = 0 }
+                s.stream.kept.retain { k => !k.path.is_empty() }
+            }
+            s.stream.live = true
+            s.stream.lost = false
+            if n.v != s.stream.news.v { s.stream.check = true }
+            s.stream.news = n
+            s.stream.news_at = s.now_ms
+            s.follow()
+            s.ask_state()
+            return
+        }
+    }
+    if status == 410 {
+        s.leave("The GM stopped streaming.")
+        s.say("The GM stopped streaming.")
+    } else if status == 0 && s.stream.live {
+        // What was already downloaded plays on meanwhile.
+        s.stream.lost = true
+        s.stream.retry_at = s.now_ms + RETRY_MS
+    } else {
+        s.leave(if status == 0 { "Cannot reach that address. ${trouble(0, body)}" } else if status == 404 { "Wrong code. Ask the GM for the current address." } else { "There is no Blood Player at that address." })
+    }
+}
+
+/// Where the host is in its track now.
+fn Stream.expected(t: Stream, now_ms: u64) -> u64 {
+    t.news.s.pos_ms + (if t.news.s.moving { t.news.age + (now_ms - t.news_at) } else { 0 })
+}
+
+/// Brings this player in line with the last news. Called often, and does nothing when all is well.
+fn State.follow(mut s: State) {
+    if !s.led() { return }
+    let gen = s.stream.news.s.gen
+    let moving = s.stream.news.s.moving
+    let at = s.stream.expected(s.now_ms)
+    let dur_ms = s.stream.news.s.dur_ms
+    s.fetch_wanted()
+    if gen == 0 || s.stream.news.cur.is_empty() {
+        if s.play.gen != 0 { s.stop() }
+        s.stream.cur = 0
+        s.stream.next = 0
+        return
+    }
+    if s.play.gen != 0 && (s.play.paused != s.stream.news.s.paused || s.play.hold != !moving) {
+        if s.play.paused != s.stream.news.s.paused { s.play.since = s.now_ms }
+        s.play.paused = s.stream.news.s.paused
+        s.play.hold = !moving
+        if s.stream.loaded { s.cmds.push(.Pause { on: !moving }) }
+    }
+    if gen != s.stream.cur || s.stream.news.cur != s.stream.cur_file {
+        // The host is a moment ahead: finish the track, the next one is already spliced on.
+        if s.play.gen != 0 && gen == s.stream.next && s.play.next_gen != 0 && moving && s.play.dur_ms > 0 && s.play.pos_ms + TAIL_MS > s.play.dur_ms && at < TAIL_MS { return }
+        // This player is a moment ahead: the host's track ends any second.
+        if gen == s.stream.left && s.play.gen != 0 && at + TAIL_MS > dur_ms { return }
+        s.stream.cur = gen
+        s.stream.cur_file = s.stream.news.cur.clone()
+        s.stream.next = 0
+        s.stream.left = 0
+        if s.play.gen != 0 && s.stream.loaded && (s.kept_path(s.stream.cur_file) ?? "").is_empty() { s.cmds.push(.Stop) }
+        s.stream.loaded = false
+        let own = s.next_gen
+        s.next_gen += 1
+        s.play = Play { gen: own, pane: NONE, paused: s.stream.news.s.paused, hold: !moving, waiting: true, dur_ms, since: s.now_ms, seek_seq: s.play.seek_seq, seek_done: s.play.seek_seq }
+    }
+    if s.play.gen == 0 { return }
+    // The host read the tags late.
+    if s.play.title != s.stream.news.s.title { s.play.title = s.stream.news.s.title.clone(); s.play.since = s.now_ms }
+    if s.play.artist != s.stream.news.s.artist { s.play.artist = s.stream.news.s.artist.clone() }
+    if dur_ms > 0 { s.play.dur_ms = dur_ms }
+    let over = dur_ms > 0 && at >= dur_ms
+    if !s.stream.loaded {
+        let src = s.kept_path(s.stream.cur_file) ?? ""
+        // Over already, and the news of it is on its way.
+        if src.is_empty() || over { return }
+        s.stream.loaded = true
+        s.stream.check = true
+        s.play.pos_ms = at
+        s.cmds.push(.Volume { v: s.volume.to_f64() })
+        s.cmds.push(.Pause { on: !moving })
+        s.cmds.push(.Play { src, headers: "", start_ms: at, dur_ms: s.play.dur_ms, gen: s.play.gen })
+    }
+    s.follow_next()
+    // Compared once after a start and after news, not all the time: a jump is worse than a moment's delay.
+    if !s.stream.check || s.play.waiting || s.play.seek_done < s.play.seek_seq { return }
+    s.stream.check = false
+    if apart(at, s.play.pos_ms) > DRIFT_MS && !over { s.seek(at) }
+}
+/// Queues what follows when the host has queued it too, so both go on alike.
+fn State.follow_next(mut s: State) {
+    let src = if s.stream.news.s.next_set { s.kept_path(s.stream.news.next) ?? "" } else { "" }
+    let want = if src.is_empty() { 0 } else { s.stream.news.s.next_gen }
+    if want == s.stream.next && (want == 0 || s.stream.news.next == s.stream.next_file) { return }
+    s.stream.next = want
+    s.stream.next_file = s.stream.news.next.clone()
+    let own = s.next_gen
+    s.next_gen += 1
+    s.play.next_gen = own
+    s.cmds.push(.Next { src, headers: "", dur_ms: s.stream.news.s.next_ms, gen: own })
+}
+
+/// Where a track is on this computer. Empty when it could not be had, nothing when that is not known yet.
+fn State.kept_path(s: State, name: str) -> Option<str> {
+    for k in s.stream.kept { if k.name == name { return .Some(k.path.clone()) } }
+    .None
+}
+/// The current track could not be downloaded.
+pub fn State.missing(s: State) -> bool { s.led() && s.kept_path(s.stream.cur_file) is .Some(p) && p.is_empty() }
+
+/// One download at a time: the current track, and the next once that is done.
+fn State.fetch_wanted(mut s: State) {
+    if s.stream.lost { return }
+    let cur = s.stream.news.cur.clone()
+    let next = s.stream.news.next.clone()
+    s.stream.kept.retain { k => k.name == cur || k.name == next }
+    let want = ""
+    if !cur.is_empty() && s.kept_path(cur) is .None { want = cur }
+    else if !next.is_empty() && s.kept_path(next) is .None { want = next }
+    if want != s.stream.fetching { s.fetch(want) }
+}
+/// Replaces the download that runs. No name only ends it.
+fn State.fetch(mut s: State, name: str) {
+    let id = s.next_call
+    s.next_call += 1
+    s.stream.fetch_id = id
+    s.stream.fetching = name.clone()
+    s.cmds.push(.Fetch { id, name: name.clone(), url: if name.is_empty() { "" } else { "http://${s.stream.base}/t/$name" } })
+}
+/// A download ended. `text` is where the track is, or why there is none.
+pub fn State.on_fetched(mut s: State, id: u64, ok: bool, text: str) {
+    if s.stream.role != .Guest || id != s.stream.fetch_id || s.stream.fetching.is_empty() { return }
+    let name = std.mem.take(mut s.stream.fetching)
+    // Tried again when the host is back.
+    if !ok && s.stream.lost { return }
+    if !ok && name == s.stream.news.cur { s.say("${s.stream.news.s.title}: $text") }
+    // One that failed counts as done, or everyone would wait for it.
+    s.stream.kept.push(Kept { name, path: if ok { text.clone() } else { "" } })
+    s.tell("have?id=${s.stream.me}&have=${s.have()}")
+    s.follow()
+}
+
+/// `on_audio` for a guest. It never picks a track itself, it only moves on to the one the host named.
+fn State.guest_audio(mut s: State, a: Audio) -> bool {
+    if s.play.gen == 0 || !s.stream.loaded { return false }
+    let old_ms = s.play.pos_ms
+    let old_wait = s.play.waiting
+    if a.failed != 0 && a.failed != s.seen_err {
+        s.seen_err = a.failed
+        if a.failed == s.play.gen {
+            let name = s.play.title.clone()
+            s.stop()
+            s.stream.next = 0
+            if !s.stream.lost { s.say("$name: ${a.error}") }
+            return true
+        }
+        // Tried again when its turn comes.
+        if a.failed == s.play.next_gen { s.play.next_gen = 0 }
+    }
+    if a.lost && s.notice.is_empty() { s.say("No audio output device.") }
+    let moved = false
+    if a.gen != 0 && a.gen == s.play.next_gen {
+        s.stream.left = s.stream.cur
+        s.stream.cur = s.stream.next
+        s.stream.cur_file = s.stream.next_file.clone()
+        s.stream.next = 0
+        s.play.gen = a.gen
+        s.play.next_gen = 0
+        s.play.since = s.now_ms
+        s.play.pos_ms = a.pos_ms
+        s.play.title = s.stream.news.s.next_title.clone()
+        s.play.artist = s.stream.news.s.next_artist.clone()
+        s.play.dur_ms = s.stream.news.s.next_ms
+        moved = true
+    }
+    s.play.waiting = a.waiting || a.gen != s.play.gen
+    s.play.seek_done = a.seek_done
+    if a.gen == s.play.gen && a.seek_done >= s.play.seek_seq { s.play.pos_ms = a.pos_ms }
+    if a.ended == s.play.gen && a.seek_done >= s.play.seek_seq { s.stop(); s.stream.next = 0; return true }
+    moved || s.play.waiting != old_wait || s.play.pos_ms / 100 != old_ms / 100
+}
+
+// ---------------------------------------------------------------- both
+
+/// Once a turn, after everything that happened was taken in.
+pub fn State.tick_stream(mut s: State) {
+    match s.stream.role {
+        .Off => {}
+        .Host => { s.settle(); s.broadcast() }
+        .Guest => {
+            if s.stream.lost && s.now_ms >= s.stream.retry_at && !s.asking() { s.ask_state() }
+            s.follow()
+        }
+    }
+}
+fn State.asking(s: State) -> bool {
+    for c in s.calls { if c.ask is .State { return true } }
+    false
+}

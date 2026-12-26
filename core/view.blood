@@ -186,6 +186,7 @@ fn visualizer(s: State, mut v: ui.View<Msg>, g: Geo) {
             }
         }
     }
+    if s.locked() { v.describe(0, "Visualizer"); return }
     v.on_click(Msg.Tap { then: [Msg.Viz] })
     v.on_key(.Enter, ui.Mods {}, .Viz)
     v.on_key(.Space, ui.Mods {}, .Viz)
@@ -217,7 +218,10 @@ fn now(s: State, mut v: ui.View<Msg>, g: Geo) {
                 marquee(s, mut v, "long title", s.play.title, w, 16.0, 0.0, 16.0, WHITE)
                 v.describe(0, s.play.title)
             } else if on { label(mut v, "title", fit(s.play.title, n), fixed(w), 16.0, WHITE) } else { brand(mut v, w) }
-            let second = if s.play.waiting && on && !s.play.paused && s.play.pos_ms == 0 { "Loading..." } else { fit(s.play.artist, n) }
+            let second = if on && s.play.hold && !s.play.paused && s.behind() > 0 { fit(waiting_for(s.behind()), n) }
+                else if s.led() && on && !s.stream.loaded { if s.missing() { "Could not download it" } else { "Downloading..." } }
+                else if s.led() && on && s.play.hold && !s.play.paused { "Waiting for the others..." }
+                else if s.play.waiting && on && !s.play.paused && s.play.pos_ms == 0 { "Loading..." } else { fit(s.play.artist, n) }
             label(mut v, "artist", second, fixed(w), 16.0, GREY)
         }
         v.space()
@@ -244,6 +248,8 @@ fn now(s: State, mut v: ui.View<Msg>, g: Geo) {
     }
 }
 
+fn waiting_for(n: u64) -> str { if n == 1 { "Waiting for 1 player..." } else { "Waiting for $n players..." } }
+
 fn seek_bar(s: State, mut v: ui.View<Msg>, g: Geo) {
     let on = s.play.gen != 0 && s.play.dur_ms > 0
     v.stack("seek", ui.Box { h: fixed(SEEK_H) }) { mut v =>
@@ -252,9 +258,11 @@ fn seek_bar(s: State, mut v: ui.View<Msg>, g: Geo) {
             let ms = s.play.scrub ?? s.play.pos_ms
             let x = std.f32.round(std.f32.min(ms.to_f32() / s.play.dur_ms.to_f32(), 1.0) * g.w)
             quad(mut v, 0.0, 5.0, x, 2.0, RED)
-            dot(mut v, std.f32.clamp(x - DOT * 0.5, 0.0, g.w - DOT), 2.0)
+            // The handle is there to be held.
+            if !s.locked() { dot(mut v, std.f32.clamp(x - DOT * 0.5, 0.0, g.w - DOT), 2.0) }
         }
     }
+    if s.locked() { v.describe(0, "Position ${clock(s.play.pos_ms)} of ${clock(s.play.dur_ms)}"); return }
     v.on_drag { e =>
         match e.kind {
             .Start | .Move => .Some(Msg.Scrub { ratio: e.ratio_x() })
@@ -268,13 +276,15 @@ fn seek_bar(s: State, mut v: ui.View<Msg>, g: Geo) {
 }
 
 @derive(Copy, Eq)
-enum Icon { Prev, Play, Pause, Stop, Next, Order, Shuffle }
+enum Icon { Prev, Play, Pause, Stop, Next, Order, Shuffle, Once, Loop, LoopOne }
 
-/// A bare mark built from whole pixels. Its key shows only under the pointer.
-fn icon(mut v: ui.View<Msg>, key: str, name: str, mark: Icon, color: u32, msg: Msg) {
+/// A bare mark built from whole pixels. Its key shows only under the pointer, and not at all for a guest.
+fn icon(s: State, mut v: ui.View<Msg>, key: str, name: str, mark: Icon, ink: u32, msg: Msg) {
+    let off = s.locked()
+    let color = if off { LINE } else { ink }
     let style = v.style(ui.Style {
         radius: 2.0, border_w: 1.0, border: .Some(ui.Color.clear())
-        hover_border: .Some(rgb(GREY))
+        hover_border: .Some(if off { ui.Color.clear() } else { rgb(GREY) })
     })
     v.stack(key, ui.Box { w: fixed(28.0), h: fixed(20.0), style }) { mut v =>
         let x: f32 = 10.0
@@ -292,8 +302,22 @@ fn icon(mut v: ui.View<Msg>, key: str, name: str, mark: Icon, color: u32, msg: M
                 arrow(mut v, x - 1.0, y + 5.0, color)
                 for i in 0..4 { let k = i.to_f32(); quad(mut v, x + 2.0 + k, y + 2.0 + k, 1.0, 1.0, color); quad(mut v, x + 2.0 + k, y + 5.0 - k, 1.0, 1.0, color) }
             }
+            // An arrow that ends at a wall, or two that chase each other, around a 1 for a single track.
+            .Once => { quad(mut v, x - 1.0, y + 3.0, 7.0, 1.0, color); quad(mut v, x + 3.0, y + 1.0, 1.0, 5.0, color); quad(mut v, x + 4.0, y + 2.0, 1.0, 3.0, color); quad(mut v, x + 8.0, y, 1.0, 7.0, color) }
+            .Loop | .LoopOne => {
+                quad(mut v, x, y, 10.0, 1.0, color)
+                quad(mut v, x, y + 1.0, 1.0, 3.0, color)
+                quad(mut v, x + 8.0, y + 1.0, 1.0, 1.0, color)
+                quad(mut v, x + 7.0, y + 2.0, 1.0, 1.0, color)
+                quad(mut v, x - 1.0, y + 7.0, 10.0, 1.0, color)
+                quad(mut v, x + 8.0, y + 4.0, 1.0, 3.0, color)
+                quad(mut v, x, y + 6.0, 1.0, 1.0, color)
+                quad(mut v, x + 1.0, y + 5.0, 1.0, 1.0, color)
+                if mark == .LoopOne { quad(mut v, x + 4.0, y + 2.0, 1.0, 4.0, color); quad(mut v, x + 3.0, y + 3.0, 1.0, 1.0, color) }
+            }
         }
     }
+    if off { return }
     v.on_click(Msg.Tap { then: [msg.clone()] })
     v.on_key(.Enter, ui.Mods {}, msg.clone())
     v.on_key(.Space, ui.Mods {}, msg.clone())
@@ -317,13 +341,18 @@ fn transport(s: State, mut v: ui.View<Msg>, g: Geo) {
     let on = s.play.gen != 0
     v.row("bar", ui.Box { h: fixed(BAR_H), align: .Center, gap: 2.0, pad: ui.Insets { left: PAD, right: PAD, top: 0.0, bottom: 0.0 } }) { mut v =>
         let ink = if on { WHITE } else { GREY }
-        icon(mut v, "prev", "Previous", .Prev, ink, Msg.Skip { by: -1 })
-        icon(mut v, "play", "Play", .Play, if on && s.play.paused { WHITE } else { RED }, .Play)
-        icon(mut v, "pause", "Pause", .Pause, if on && s.play.paused { RED } else { ink }, .Toggle)
-        icon(mut v, "stop", "Stop", .Stop, ink, .Stop)
-        icon(mut v, "next", "Next", .Next, ink, Msg.Skip { by: 1 })
-        v.spacer("gap", fixed(6.0), .Fill)
-        icon(mut v, "shuffle", if s.shuffle { "Shuffle. Click to play in order." } else { "In order. Click to shuffle." }, if s.shuffle { .Shuffle } else { .Order }, if s.shuffle { RED } else { WHITE }, .Shuffle)
+        icon(s, mut v, "prev", "Previous", .Prev, ink, Msg.Skip { by: -1 })
+        icon(s, mut v, "play", "Play", .Play, if on && s.play.paused { WHITE } else { RED }, .Play)
+        icon(s, mut v, "pause", "Pause", .Pause, if on && s.play.paused { RED } else { ink }, .Pause)
+        icon(s, mut v, "stop", "Stop", .Stop, ink, .Stop)
+        icon(s, mut v, "next", "Next", .Next, ink, Msg.Skip { by: 1 })
+        v.spacer("gap", fixed(2.0), .Fill)
+        icon(s, mut v, "shuffle", if s.shuffle { "Shuffle. Click to play in order." } else { "In order. Click to shuffle." }, if s.shuffle { .Shuffle } else { .Order }, if s.shuffle { RED } else { WHITE }, .Shuffle)
+        match s.loops {
+            .Off => icon(s, mut v, "loop", "No loop. Click to loop the playlist.", .Once, WHITE, .Loop)
+            .List => icon(s, mut v, "loop", "Looping the playlist. Click to loop one track.", .Loop, RED, .Loop)
+            .One => icon(s, mut v, "loop", "Looping one track. Click for no loop.", .LoopOne, RED, .Loop)
+        }
         v.space()
         let length = if on && s.play.dur_ms > 0 { clock(s.play.dur_ms) } else { "" }
         label(mut v, "length", length, fixed(text_w(length)), 16.0, GREY)
@@ -334,22 +363,25 @@ fn transport(s: State, mut v: ui.View<Msg>, g: Geo) {
 
 fn tabs(s: State, mut v: ui.View<Msg>, g: Geo) {
     // A file from outside, or a row held over the tabs, lights the tab it would land in.
-    let into = if g.tab_at(s.hover_x, s.hover_y) != NONE { g.tab_at(s.hover_x, s.hover_y) }
+    let off = s.locked()
+    let into = if off { NONE } else if g.tab_at(s.hover_x, s.hover_y) != NONE { g.tab_at(s.hover_x, s.hover_y) }
         else if s.drag is .Some(d) && d.live { g.tab_at(d.x, d.y) } else { NONE }
     v.row("tabs", ui.Box { h: fixed(TAB_H), align: .Center }) { mut v =>
         for p in 0..PANES {
-            let here = s.focus == p
+            let here = s.focus == p && !off
             let playing = s.play.gen != 0 && s.play.pane == p
+            let rest = if off { LINE } else { GREY }
             let style = v.style(ui.Style {
                 border_w: 1.0, border: .Some(if into == p { rgb(RED) } else { ui.Color.clear() })
-                hover_border: .Some(rgb(GREY))
+                hover_border: .Some(if off { ui.Color.clear() } else { rgb(GREY) })
             })
             v.stack_at("tab", p, ui.Box { w: fixed(TAB_W), h: fixed(TAB_H), style }) { mut v =>
                 if here { quad(mut v, PAD, TAB_H - 4.0, TAB_W - PAD - 2.0, 2.0, RED) } else { quad(mut v, PAD, TAB_H - 3.0, TAB_W - PAD - 2.0, 1.0, LINE) }
-                write(mut v, pane_name(p), PAD, 0.0, TAB_W, TAB_H - 4.0, PT, if playing { RED_INK } else if here { WHITE } else { GREY }, .Left)
+                write(mut v, pane_name(p), PAD, 0.0, TAB_W, TAB_H - 4.0, PT, if playing { RED_INK } else if here { WHITE } else { rest }, .Left)
                 let n = s.panes[p].tracks.len()
-                if n > 0 { write(mut v, if n < 1000 { "$n" } else { "${n / 1000}k" }, PAD + 11.0, 0.0, TAB_W, TAB_H - 4.0, PT, if here { WHITE } else { GREY }, .Left) }
+                if n > 0 { write(mut v, if n < 1000 { "$n" } else { "${n / 1000}k" }, PAD + 11.0, 0.0, TAB_W, TAB_H - 4.0, PT, if here { WHITE } else { rest }, .Left) }
             }
+            if off { continue }
             v.on_click(Msg.Tap { then: [Msg.Focus { pane: p }] })
             v.on_key(.Enter, ui.Mods {}, Msg.Focus { pane: p })
             v.on_key(.Space, ui.Mods {}, Msg.Focus { pane: p })
@@ -364,7 +396,7 @@ fn tabs(s: State, mut v: ui.View<Msg>, g: Geo) {
 
 /// What the open list holds, in a few words.
 fn about(s: State, p: u64) -> str {
-    match s.panes[p].panel {
+    match s.page(p) {
         .Tracks => {
             let total: u64 = 0
             for t in s.panes[p].tracks { total += t.dur_ms }
@@ -372,6 +404,7 @@ fn about(s: State, p: u64) -> str {
         }
         .Servers => "SERVERS"
         .Login => "JELLYFIN"
+        .Stream => "STREAM"
         .Albums => {
             let ix = s.server_ix(s.panes[p].server)
             if ix == NONE { "" } else { s.servers[ix].name.clone() }
@@ -380,8 +413,9 @@ fn about(s: State, p: u64) -> str {
 }
 
 fn pane(s: State, mut v: ui.View<Msg>, g: Geo, p: u64) {
-    let panel = s.panes[p].panel
+    let panel = s.page(p)
     if panel == .Login { login(s, mut v, g, p); return }
+    if panel == .Stream { stream(s, mut v, g); return }
     if panel == .Albums {
         let field = field_style(mut v, if s.panes[p].filter.is_empty() { GREY } else { WHITE })
         v.row("find", ui.Box { h: fixed(FILTER_H), pad: ui.Insets { left: PAD, right: PAD, top: 1.0, bottom: 1.0 } }) { mut v =>
@@ -396,11 +430,13 @@ fn foot(s: State, mut v: ui.View<Msg>, p: u64) {
     let line = v.style(ui.Style { bg: .Some(rgb(RULE)) })
     v.rect("line", ui.Box { h: fixed(1.0), style: line })
     v.row("foot", ui.Box { h: fixed(FOOT_H - 1.0), align: .Center, pad: ui.Insets { left: 2.0, right: 2.0, top: 0.0, bottom: 0.0 } }) { mut v =>
-        match s.panes[p].panel {
+        match s.page(p) {
             .Tracks => {
                 word(mut v, "file", "FILE", WHITE, Msg.Files { pane: p })
                 word(mut v, "folder", "FOLDER", WHITE, Msg.Folder { pane: p })
-                word(mut v, "server", "SERVER", WHITE, Msg.Browse { pane: p })
+                word(mut v, "server", "JELLYFIN", WHITE, Msg.Browse { pane: p })
+                // A browser can neither host nor reach a host that has no HTTPS.
+                if !s.web { word(mut v, "stream", "STREAM", if s.stream.role == .Off { WHITE } else { RED_INK }, Msg.Stream { pane: p }) }
                 v.space()
                 if !s.panes[p].tracks.is_empty() { word(mut v, "clear", "CLEAR", GREY, Msg.Clear { pane: p }) }
                 else if !s.panes[p].undo.is_empty() { stamp(mut v, "clear", "UNDO", Msg.Clear { pane: p }) }
@@ -418,6 +454,18 @@ fn foot(s: State, mut v: ui.View<Msg>, p: u64) {
             .Albums => {
                 v.space()
                 word(mut v, "back", "BACK", GREY, Msg.Back { pane: p })
+            }
+            .Stream => {
+                match s.stream.role {
+                    .Off => { stamp(mut v, "join", "CONNECT", .Join); word(mut v, "host", "HOST", WHITE, .Host) }
+                    .Host => {
+                        if s.stream.port == .Open { stamp(mut v, "copy", "COPY", .CopyAddress) }
+                        word(mut v, "end", "STOP", WHITE, .HostEnd)
+                    }
+                    .Guest => word(mut v, "leave", "DISCONNECT", WHITE, .Leave)
+                }
+                v.space()
+                if !s.locked() { word(mut v, "back", "BACK", GREY, Msg.Back { pane: p }) }
             }
         }
     }
@@ -511,7 +559,29 @@ fn row_time(s: State, p: u64, i: u64) -> str {
 }
 /// Number and duration have their own columns, even with a long title or fallback font. The title gets the rest.
 fn title_room(s: State, p: u64, i: u64, w: f32, number_w: f32) -> f32 {
-    w - PAD * 4.0 - number_w - std.f32.ceil(std.num.max(row_time(s, p, i).len(), 4).to_f32() * PT * CELL)
+    let marks = if s.is_active(p, i) { marks_w(s.have_current()) } else { 0.0 }
+    w - PAD * 4.0 - number_w - std.f32.ceil(std.num.max(row_time(s, p, i).len(), 4).to_f32() * PT * CELL) - marks
+}
+
+// The guests, a square each: filled once it has the current track. Too many for that are counted instead.
+const MARK: f32 = 5.0
+const MARK_STEP: f32 = 7.0
+const MAX_MARKS: u64 = 12
+fn marks_text(have: Vec<bool>) -> str {
+    let n: u64 = 0
+    for x in have { if x { n += 1 } }
+    "$n/${have.len()}"
+}
+/// Their width with the gap to the time.
+fn marks_w(have: Vec<bool>) -> f32 {
+    if have.is_empty() { 0.0 } else if have.len() > MAX_MARKS { text_w(marks_text(have)) + PAD } else { have.len().to_f32() * MARK_STEP + PAD - 2.0 }
+}
+fn marks(mut v: ui.View<Msg>, have: Vec<bool>, x: f32, y: f32, color: u32) {
+    if have.len() > MAX_MARKS { let t = marks_text(have); write(mut v, t, x, y, text_w(t), ROW_H, PT, color, .Left); return }
+    for i in 0..have.len() {
+        let at = ui.Rect { x: x + i.to_f32() * MARK_STEP, y: y + std.f32.floor((ROW_H - MARK) * 0.5), w: MARK, h: MARK }
+        let _ = v.paint_rect(ui.PaintRect { at, fill: if have[i] { rgb(color) } else { ui.Color.clear() }, border_w: 1.0, border_color: rgb(color) })
+    }
 }
 
 fn row(s: State, mut v: ui.View<Msg>, p: u64, i: u64, y: f32, w: f32, number_w: f32) {
@@ -533,6 +603,10 @@ fn row(s: State, mut v: ui.View<Msg>, p: u64, i: u64, y: f32, w: f32, number_w: 
             write(mut v, "${i + 1}.", PAD, y, number_w, ROW_H, PT, if playing { signal } else { secondary }, .Right)
             // `list` draws the active track's name when it has to scroll.
             if !playing || !s.rolls(name, title_w) { write(mut v, fit(name, cells(title_w, PT)), PAD + number_w + PAD, y, title_w, ROW_H, PT, if playing { signal } else if failed { secondary } else { WHITE }, .Left) }
+            if playing {
+                let have = s.have_current()
+                marks(mut v, have, std.f32.floor(w - PAD - text_w(time) - marks_w(have)), y, signal)
+            }
             write(mut v, time, PAD, y, inner, ROW_H, PT, if playing || failed { signal } else { secondary }, .Right)
         }
         .Servers => {
@@ -621,6 +695,65 @@ fn login(s: State, mut v: ui.View<Msg>, g: Geo, p: u64) {
     }
 }
 
+/// Playing together: a form to join, or how hosting or listening is going.
+fn stream(s: State, mut v: ui.View<Msg>, g: Geo) {
+    let left: f32 = 64.0
+    let w = g.w - PAD * 2.0
+    let n = cells(w, PT)
+    let clip = v.style(ui.Style { clip_children: true })
+    let h = g.list_h(.Stream)
+    let gap: f32 = if h < LOGIN_H { 1.0 } else { 4.0 }
+    v.col("stream", ui.Box { w: fixed(g.w), h: fixed(h), gap, style: clip, pad: ui.Insets { left: PAD, right: PAD, top: gap, bottom: 0.0 } }) { mut v =>
+        let text = ""
+        let color = GREY
+        match s.stream.role {
+            .Off => {
+                let field_w = std.f32.min(w - left, 320.0)
+                let style = field_style(mut v, if s.stream.join.is_empty() { GROUND } else { WHITE })
+                v.row("r1", ui.Box { w: fixed(left + field_w), h: fixed(22.0), align: .Center }) { mut v =>
+                    label(mut v, "l1", "Address", fixed(left), 16.0, GREY)
+                    v.field("join", "Address from the GM", s.stream.join, ui.FieldSpec { w: fixed(field_w), h: fixed(22.0), font: .Some(mono(PT)), style }) { move text => Msg.JoinAt { text } }
+                }
+                if s.stream.error.is_empty() { text = "Connect to hear what the GM plays, or host and let players hear yours." }
+                else { text = s.stream.error.clone(); color = RED_INK }
+            }
+            .Host => {
+                let who = if s.stream.port == .Opening { "Opening port $PORT..." } else if s.stream.crowd.count == 0 { "Streaming. Nobody is listening yet." } else { "Streaming. ${s.stream.crowd.count} listening." }
+                label(mut v, "who", who, fixed(w), 16.0, WHITE)
+                if s.stream.port == .Open {
+                    let wan = s.stream_address(true)
+                    fact(mut v, "wan", "Internet", if wan.is_empty() { if s.stream.router == .Asking { "Asking the router..." } else { "Your public address:$PORT/${s.stream.code}" } } else { wan.clone() }, w, if wan.is_empty() || s.stream.router != .Open { GREY } else { WHITE })
+                    let lan = s.stream_address(false)
+                    fact(mut v, "lan", "Local", if lan.is_empty() { "No network" } else { lan.clone() }, w, if lan.is_empty() { GREY } else { WHITE })
+                    text = if s.play.hold && s.behind() > 0 { "${waiting_for(s.behind())} Press Play to start without them." } else { match s.stream.router {
+                        .Asking => ""
+                        .Open => "The router let the port in. COPY takes the internet address."
+                        .Closed => "The router did not open the port. For players outside, forward TCP port $PORT to this computer."
+                        .Shared => "Your provider shares one address among customers, so players outside need a VPN such as Tailscale."
+                    } }
+                }
+            }
+            .Guest => {
+                let who = if s.stream.lost { "Lost the GM. Trying again..." } else if s.stream.live { "Listening to the GM." } else { "Connecting..." }
+                label(mut v, "who", who, fixed(w), 16.0, if s.stream.lost { RED_INK } else { WHITE })
+                fact(mut v, "at", "Address", s.stream.base, w, GREY)
+                if s.stream.live { text = if s.play.gen == 0 { "Nothing is playing yet." } else { "The GM decides what plays. The volume is yours." } }
+            }
+        }
+        if !text.is_empty() {
+            let lines = wrap(text, n)
+            for i in 0..lines.len() { label(mut v, "say$i", lines[i], fixed(w), 16.0, color) }
+        }
+    }
+}
+/// A grey name and what it stands for.
+fn fact(mut v: ui.View<Msg>, key: str, name: str, value: str, w: f32, color: u32) {
+    v.row(key, ui.Box { w: fixed(w), h: fixed(16.0), align: .Center }) { mut v =>
+        label(mut v, "name", name, fixed(64.0), 16.0, GREY)
+        label(mut v, "value", fit(value, cells(w - 64.0, PT)), fixed(w - 64.0), 16.0, color)
+    }
+}
+
 // ---------------------------------------------------------------- keys
 
 fn ch(c: u8) -> ui.KeyIn { ui.KeyIn.Char { ch: c.to_u32() } }
@@ -628,6 +761,7 @@ fn ch(c: u8) -> ui.KeyIn { ui.KeyIn.Char { ch: c.to_u32() } }
 fn keys(s: State, mut v: ui.View<Msg>) {
     let none = ui.Mods {}
     let ctrl = ui.Mods { cmd: true }
+    if s.locked() { louder(mut v); return }
     v.key(.Up, none, Msg.Step { by: -1 })
     v.key(.Down, none, Msg.Step { by: 1 })
     v.key(.PageUp, none, Msg.Step { by: -10 })
@@ -638,7 +772,7 @@ fn keys(s: State, mut v: ui.View<Msg>) {
     v.key(ch('o'), ui.Mods { cmd: true, shift: true }, Msg.Folder { pane: s.focus })
     v.key(ch('O'), ui.Mods { cmd: true, shift: true }, Msg.Folder { pane: s.focus })
     // The rest are plain keys that a text field needs for itself.
-    if s.panes[s.focus].panel is .Login | .Albums { return }
+    if s.panes[s.focus].panel is .Login | .Albums || s.panes[s.focus].panel == .Stream && s.stream.role == .Off { return }
     v.key(.Space, none, .Toggle)
     v.key(.Delete, none, .Remove)
     v.key(.Home, none, Msg.Step { by: -1000000000 })
@@ -655,9 +789,13 @@ fn keys(s: State, mut v: ui.View<Msg>) {
     v.key(ch('m'), none, .SendOver)
     v.key(ch('v'), none, .Viz)
     v.key(ch('r'), none, .Shuffle)
+    v.key(ch('l'), none, .Loop)
     v.key(ch('n'), none, Msg.Skip { by: 1 })
     v.key(ch('p'), none, Msg.Skip { by: -1 })
-    v.key(ch('-'), none, Msg.Louder { by: -0.05 })
-    v.key(ch('='), none, Msg.Louder { by: 0.05 })
+    louder(mut v)
+}
+fn louder(mut v: ui.View<Msg>) {
+    v.key(ch('-'), ui.Mods {}, Msg.Louder { by: -0.05 })
+    v.key(ch('='), ui.Mods {}, Msg.Louder { by: 0.05 })
     v.key(ch('+'), ui.Mods { shift: true }, Msg.Louder { by: 0.05 })
 }

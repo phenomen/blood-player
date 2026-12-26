@@ -2,16 +2,18 @@
 
 A small, fast music player for Windows, Linux (Wayland) and the browser, written in [Blood](https://github.com/anomalyco/blood).
 
-Five playlists, no library. Open or drop files and folders, or play from a Jellyfin server.
+Five playlists, no library. Open or drop files and folders, or play from a Jellyfin server. A game master can stream what
+plays to the players at the table, wherever they are.
 
 <img src="assets/screenshot.png" width="360" alt="Blood Player playing a song from a playlist of twelve songs in twelve languages">
 
 ## Use
 
 - Use **FILE** or **FOLDER** at the bottom, or drop files and folders onto the window. Drop on a tab, A to E, to choose a list.
-- **SERVER** signs in to a Jellyfin server and remembers it.
-- The button after Next switches between playing in order and shuffling. Either way every track plays once, then the
-  list starts over. Picking a track yourself gives every track its turn again.
+- **JELLYFIN** signs in to a Jellyfin server and remembers it.
+- The button after Next switches between playing in order and shuffling. Either way every track plays once. Picking a
+  track yourself gives every track its turn again.
+- The button after that says what happens then: the list starts over, the same track repeats, or the music stops.
 - One track plays at a time. Starting one in another list stops the first.
 - A title too long for its place scrolls while its track plays.
 - Click the visualizer to switch between bars and waveform.
@@ -31,8 +33,33 @@ Five playlists, no library. Open or drop files and folders, or play from a Jelly
 | -, = | volume |
 | V | visualizer |
 | R | order or shuffle |
+| L | loop the playlist, loop one track, or no loop |
 | Ctrl+O, Ctrl+Shift+O | open files, open a folder |
 | Escape | back |
+
+## Stream to players
+
+For tabletop games, in the Windows and Linux versions. **STREAM** at the bottom opens the page for it.
+
+**The GM** presses **HOST** and sends players the address that **COPY** takes, such as `203.0.113.45:31005/K7QF2M`. The
+last part is a code: nobody gets in without it, and it stays the same from one session to the next. Then play music as
+usual.
+
+- Players outside your network reach you through TCP port 31005. The player asks the router to open it (UPnP) and takes
+  that back when you stop. If the router refuses, forward the port to your computer by hand. The page says which it is.
+- Some providers share one address among several customers. Forwarding cannot work there. Use a VPN such as Tailscale and
+  give out your address in it, followed by `:31005/` and the code.
+- Your firewall may ask whether Blood Player may accept connections. It has to.
+- A track starts once every player has downloaded it. The small squares beside its time are the players: filled for
+  done, empty for still downloading. Press Play to start without the ones that are missing.
+- The next track is sent ahead, so it usually follows without a pause.
+
+**Players** enter the address and press **CONNECT**. Until they press **DISCONNECT** the GM decides what plays, and only
+the volume is theirs. Someone who joins in the middle of a track hears it from where the GM is.
+
+The last 20 tracks stay on the player's disk, in `~/.cache/blood-player/stream` or `%LOCALAPPDATA%\Blood Player\Stream`,
+so they are not downloaded again. Tracks from a Jellyfin server work too: they pass through the GM's computer, and
+players never see the server's address or token.
 
 ## Formats
 
@@ -66,6 +93,7 @@ Windows SDK. That route has not been tried.
 | --- | --- |
 | `core/` | everything the three versions share: state, layout, drawing, tags, Jellyfin, visualizers |
 | `native/` | the Windows and Linux program: audio, HTTP, dialogs and disk in C |
+| `native/vendor/` | miniaudio, stb_vorbis and miniupnpc |
 | `web/` | the browser version, with its JavaScript in `web/www` |
 | `pkg/` | Blood's UI toolkit with local changes, see [pkg/VENDORED.md](pkg/VENDORED.md) |
 
@@ -77,6 +105,8 @@ readable only by your user account.
 
 - In the browser, picked files are gone after a reload, a page served over HTTPS cannot reach an HTTP server, and
   the Jellyfin server has to allow the page's origin.
+- Streaming is not encrypted. Someone who can watch the network between GM and player can read the code and the music.
+- Streaming works over IPv4 only when the GM hosts, and for up to 64 players.
 - Playlist rows are painted, so screen readers do not read them. Buttons and fields are exposed.
 
-Third-party parts: miniaudio and stb_vorbis (public domain), Geist Mono (OFL), wgpu-native (MIT/Apache-2.0).
+Third-party parts: miniaudio and stb_vorbis (public domain), miniupnpc (BSD-3-Clause), Geist Mono (OFL), wgpu-native (MIT/Apache-2.0).

@@ -10,7 +10,7 @@ struct Host {
 }
 
 /// Carries out what the player asked for.
-fn run_cmds(mut s: player.State, mut h: Host) needs { Sys } {
+fn run_cmds(mut s: player.State, mut h: Host, window: u64) needs { Sys, ui.WindowHost } {
     let list = std.mem.take(mut s.cmds)
     for c in list {
         match c {
@@ -25,6 +25,12 @@ fn run_cmds(mut s: player.State, mut h: Host) needs { Sys } {
                 let _ = Sys.http(id, std.bytes.of_str(method), std.bytes.of_str(url), std.bytes.of_str(headers), std.bytes.of_str(body))
             }
             .Read { id, src, off, len } => Sys.read(id, std.bytes.of_str(src), off, len)
+            .Share { on, port, code } => if on { Sys.share_start(port, std.bytes.of_str(code)) } else { Sys.share_stop() }
+            .Air { gen, src, headers, dur_ms, next_gen, next, next_headers, next_ms, state } => {
+                Sys.share_air(gen, std.bytes.of_str(source(src, headers)), dur_ms, next_gen, std.bytes.of_str(source(next, next_headers)), next_ms, std.bytes.of_str(state))
+            }
+            .Fetch { id, name, url } => Sys.fetch(id, std.bytes.of_str(name), std.bytes.of_str(url))
+            .Copy { text } => if !ui.engine.host_clipboard_write(window, text) { s.say("Could not reach the clipboard.") }
             .Save => if h.dirty_at == 0 { h.dirty_at = s.now_ms + 1 }
         }
     }
@@ -69,6 +75,19 @@ fn take_events(mut s: player.State, mut h: Host) -> bool needs { Sys } {
         } else { s.on_read(m[1], m[2], m[3], b) }
         changed = true
     }
+    if s.stream.role == .Host {
+        let k: [u64; 7] = [0; 7]
+        Sys.share_status(mut k)
+        let port: player.Port = if k[0] == 1 { .Open } else if k[0] == 2 { .Failed } else { .Opening }
+        let router: player.Router = if k[1] == 1 { .Open } else if k[1] == 2 { .Closed } else if k[1] == 3 { .Shared } else { .Asking }
+        if s.on_share(port, router, player.Crowd { count: k[2], cur: k[3], cur_done: k[4], next: k[5], next_done: k[6] }, share_text(0), share_text(1), share_text(2)) { changed = true }
+    }
+    if s.stream.role == .Guest {
+        let k: [u64; 2] = [0; 2]
+        let b = zeros(4096)
+        let n = Sys.fetched(mut k, mut b)
+        if n > 0 { s.on_fetched(k[0], k[1] != 0, text(b, n)); changed = true }
+    }
     if Sys.drop_len() > 0 {
         let x = Sys.drop_x()
         let y = Sys.drop_y()
@@ -84,6 +103,13 @@ fn take_events(mut s: player.State, mut h: Host) -> bool needs { Sys } {
     if Sys.dialog_failed() != 0 { s.say("No file dialog here. Drop files instead."); changed = true }
     if !s.notice.is_empty() && s.now_ms > s.notice_until { s.notice = ""; changed = true }
     changed
+}
+
+/// 0: this computer's address in its own network. 1: the public one. 2: why the port did not open.
+fn share_text(what: u64) -> str needs { Sys } {
+    let b = zeros(100)
+    let n = Sys.share_text(what, mut b)
+    text(b, n)
 }
 
 fn split_nul(b: Vec<u8>) -> Vec<str> {
@@ -105,7 +131,7 @@ fn feed(mut s: player.State, mut h: Host, rate: f32) needs { Sys } {
     let dt = std.f32.min((s.now_ms - h.fed_ms).to_f32() / 1000.0, 0.1)
     if dt < 0.004 { return }
     h.fed_ms = s.now_ms
-    let live = s.play.gen != 0 && !s.play.paused && !s.play.waiting && Sys.tap(mut h.samples) != 0
+    let live = s.sounding() && Sys.tap(mut h.samples) != 0
     let bars = player.bar_count(s.w)
     if live { s.viz.feed(h.samples, rate, dt, bars) } else { s.viz.feed([], rate, dt, bars) }
 }
@@ -173,6 +199,10 @@ pub fn main() -> u8 needs { std.sys.Env } {
                     kind: .Standard { initial_size: ui.app.Size { w: 320.0, h: 320.0 }, min: .Some(ui.app.Size { w: 280.0, h: 186.0 }) }
                 })
                 if s.animating() { sh.frame() }
+                // Wakes the loop to try a lost host again.
+                if s.stream.lost { sh.every("stream", std.time.Duration { ns: 500000000 }, .Tick) }
+                // Notices guests that went away without a word.
+                if s.stream.crowd.count > 0 && s.stream.role == .Host { sh.every("guests", std.time.Duration { ns: 2000000000 }, .Tick) }
             },
             { _w, s, mut v => player.draw(s, mut v) },
             { mut s, move m, mut c => player.handle(mut s, move m, mut c) },
@@ -187,12 +217,16 @@ pub fn main() -> u8 needs { std.sys.Env } {
             s.now_ms = r.now_ns() / 1000000
             if r.window(ui.app.MAIN) is .Some(info) { s.w = info.w; s.h = info.h }
             let changed = take_events(mut s, mut h)
-            run_cmds(mut s, mut h)
+            s.tick_stream()
+            run_cmds(mut s, mut h, if headless { 0 } else { r.window_handle(ui.app.MAIN) })
             if s.animating() || changed || s.viz.bars.len() != player.bar_count(s.w) { feed(mut s, mut h, 48000.0); changed = true }
             if s.animating() || changed { r.invalidate(ui.app.MAIN) }
             if h.dirty_at != 0 && s.now_ms > h.dirty_at + SAVE_AFTER_MS { save(s, mut h) }
         }
         if h.dirty_at != 0 { save(s, mut h) }
+        // Also takes back what the router was asked for.
+        Sys.share_stop()
+        Sys.share_wait()
         0
     }
 }

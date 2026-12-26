@@ -7,9 +7,6 @@
 typedef struct { char *name; bool dir; } bp_entry;
 // Lists a folder without hidden entries. Returns the count; the caller frees names and the array.
 size_t bp_list_dir(const char *path, bp_entry **out);
-int bp_path_kind(const char *path);                          // 0 missing, 1 file, 2 folder
-// Reads up to n bytes at off. *size gets the file's length, 0 when it cannot be opened.
-size_t bp_read_at(const char *path, uint64_t off, void *out, size_t n, uint64_t *size);
 
 typedef struct Done {
     struct Done *next;

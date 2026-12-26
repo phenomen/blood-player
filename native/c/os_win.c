@@ -370,6 +370,56 @@ uint64_t bp_font_path(uint64_t bold, uint8_t *out, size_t cap) {
     free(old);
     return same || bp_save_private(out, n, bp_font[which], len) ? n : 0u;
 }
+bool bp_file_stamp(const char *path, uint64_t *size, uint64_t *date) {
+    wchar_t *w = bp_wide_path(path);
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    bool ok = w && GetFileAttributesExW(w, GetFileExInfoStandard, &a);
+    free(w);
+    if (!ok) return false;
+    *size = (uint64_t)a.nFileSizeHigh << 32 | a.nFileSizeLow;
+    *date = (uint64_t)a.ftLastWriteTime.dwHighDateTime << 32 | a.ftLastWriteTime.dwLowDateTime;
+    return true;
+}
+bool bp_file_touch(const char *path) {
+    wchar_t *w = bp_wide_path(path);
+    HANDLE h = w ? CreateFileW(w, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0u, NULL) : INVALID_HANDLE_VALUE;
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    bool ok = SetFileTime(h, NULL, NULL, &now) != 0;
+    CloseHandle(h);
+    return ok;
+}
+bool bp_file_remove(const char *path) {
+    wchar_t *w = bp_wide_path(path);
+    bool ok = w && DeleteFileW(w);
+    free(w);
+    return ok;
+}
+bool bp_file_move(const char *from, const char *to) {
+    wchar_t *a = bp_wide_path(from), *b = bp_wide_path(to);
+    bool ok = a && b && MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING);
+    free(a);
+    free(b);
+    return ok;
+}
+FILE *bp_file_create(const char *path) {
+    // An empty file first, which also makes the folder.
+    if (!bp_save_private((const uint8_t *)path, strlen(path), NULL, 0u)) return NULL;
+    wchar_t *w = bp_wide_path(path);
+    FILE *f = w ? _wfopen(w, L"r+b") : NULL;
+    free(w);
+    return f;
+}
+void bp_nap(uint32_t ms) { Sleep(ms); }
+uint64_t bp_cache_dir(uint8_t *out, size_t cap) {
+    static const char sub[] = "\\Stream";
+    uint64_t n = folder_of(&FOLDERID_LocalAppData, out, cap);
+    if (n == 0u || n + sizeof sub > cap) return 0u;
+    memcpy(out + n, sub, sizeof sub);
+    return n + sizeof sub - 1u;
+}
 uint64_t bp_random(void) {
     uint64_t v = 0u;
     if (BCryptGenRandom(NULL, (PUCHAR)&v, sizeof v, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) v = GetTickCount64() * 2654435761u ^ GetCurrentProcessId();

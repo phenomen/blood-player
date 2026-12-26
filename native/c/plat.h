@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -55,6 +56,19 @@ char *bp_strndup(const void *p, size_t n);
 
 // Gives the app loop a turn. Callable from any thread.
 void bp_wake(void);
+
+// ---- files ----
+int bp_path_kind(const char *path);                          // 0 missing, 1 file, 2 folder
+// Reads up to n bytes at off. *size gets the file's length, 0 when it cannot be opened.
+size_t bp_read_at(const char *path, uint64_t off, void *out, size_t n, uint64_t *size);
+bool bp_file_stamp(const char *path, uint64_t *size, uint64_t *date);    // date: when it was last written, in any unit
+bool bp_file_touch(const char *path);                        // as if written now
+bool bp_file_remove(const char *path);
+bool bp_file_move(const char *from, const char *to);         // over what is there
+FILE *bp_file_create(const char *path);                      // to write, with its folders, for this user alone
+uint64_t bp_cache_dir(uint8_t *out, size_t cap);
+uint64_t bp_random(void);
+void bp_nap(uint32_t ms);
 
 // ---- one HTTP exchange, implemented per platform ----
 typedef struct {

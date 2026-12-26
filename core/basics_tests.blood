@@ -22,6 +22,10 @@ fn names(s: State) -> str {
             .Http { .. } => "http "
             .Read { .. } => "read "
             .Save => "save "
+            .Share { on, .. } => if on { "share " } else { "unshare " }
+            .Air { .. } => "air "
+            .Fetch { name, .. } => if name.is_empty() { "nofetch " } else { "fetch " }
+            .Copy { .. } => "copy "
         })
     }
     out
@@ -216,6 +220,9 @@ test "settings and playlists survive a round trip" {
     update(mut s, .Volume { ratio: 0.33 })
     update(mut s, .Viz)
     update(mut s, .Shuffle)
+    update(mut s, .Loop)
+    s.stream.code = "K7QF2M"
+    s.stream.join = "1.2.3.4/ABC"
     s.add_files(1, ["web:1"], ["Song.mp3"])
     s.servers.push(Server { key: "k", name: "Home", url: "http://h", user: "u", user_id: "i", token: "t" })
     let t = State.new()
@@ -223,9 +230,10 @@ test "settings and playlists survive a round trip" {
     assert t.panes[0].tracks.len() == 2 && t.panes[1].tracks.len() == 0
     assert t.panes[0].tracks[1].src == "/m/1.mp3"
     assert t.volume == 0.33 && t.viz.kind == .Wave && t.shuffle && t.device == "abc" && t.servers[0].token == "t"
+    assert t.loops == .One && t.stream.code == "K7QF2M" && t.stream.join == "1.2.3.4/ABC"
     assert t.play.gen == 0
     let old = State.new()
-    assert old.restore("{\"version\":1,\"volume\":0.5}") && !old.shuffle
+    assert old.restore("{\"version\":1,\"volume\":0.5}") && !old.shuffle && old.loops == .List
     let u = State.new()
     assert !u.restore("{\"nope")
 }
@@ -275,6 +283,85 @@ test "in order, the list starts over after its last track" {
     assert roll(mut s) == 1 && roll(mut s) == 2 && roll(mut s) == 0 && roll(mut s) == 1
     pick(mut s, 2)
     assert roll(mut s) == 0 && roll(mut s) == 1 && roll(mut s) == 2
+}
+fn ends(mut s: State) -> bool { s.play.next == 0 && s.on_audio(Audio { gen: s.play.gen, ended: s.play.gen, seek_done: s.play.seek_seq }) && s.play.gen == 0 }
+test "the loop key goes through its three modes, starting from looping the list" {
+    let s = demo(1)
+    assert s.loops == .List
+    update(mut s, .Loop)
+    assert s.loops == .One
+    update(mut s, .Loop)
+    assert s.loops == .Off
+    update(mut s, .Loop)
+    assert s.loops == .List
+}
+test "without a loop, a list in order ends after its last row" {
+    let s = demo(4)
+    s.loops = .Off
+    pick(mut s, 2)
+    assert roll(mut s) == 3 && ends(mut s)
+    pick(mut s, 3)
+    assert ends(mut s)
+    let one = demo(1)
+    one.loops = .Off
+    update(mut one, .Tick)
+    assert ends(mut one)
+}
+test "without a loop, a shuffled list ends once every track had its turn" {
+    let s = demo(6)
+    s.loops = .Off
+    update(mut s, .Shuffle)
+    pick(mut s, 3)
+    let seen: [bool; 6] = [false; 6]
+    seen[3] = true
+    for _ in 0..5 { let i = roll(mut s); assert !seen[i]; seen[i] = true }
+    assert ends(mut s)
+}
+test "without a loop, going back leaves the rest of the list to play" {
+    let s = demo(3)
+    s.loops = .Off
+    pick(mut s, 0)
+    assert roll(mut s) == 1 && roll(mut s) == 2
+    update(mut s, .Skip { by: -1 })
+    assert s.play.at == 1 && roll(mut s) == 2 && ends(mut s)
+    pick(mut s, 2)
+    update(mut s, .Skip { by: 1 })
+    assert s.play.gen == 0
+}
+test "without a loop, removing the last row while it plays ends the list" {
+    let s = demo(3)
+    s.loops = .Off
+    pick(mut s, 2)
+    s.panes[0].sel = 2
+    update(mut s, .Remove)
+    assert ends(mut s)
+}
+test "looping one track repeats it, and Next still moves on" {
+    let s = demo(3)
+    pick(mut s, 1)
+    update(mut s, .Loop)
+    assert roll(mut s) == 1 && roll(mut s) == 1
+    update(mut s, .Skip { by: 1 })
+    assert s.play.at == 2 && roll(mut s) == 2
+    // The others keep their turns for when the list plays on.
+    s.loops = .List
+    update(mut s, .Tick)
+    assert roll(mut s) == 0
+}
+test "a looped track that fails gives way to the next" {
+    let s = demo(3)
+    update(mut s, .Loop)
+    assert s.on_audio(Audio { failed: s.play.gen, error: "bad" })
+    assert s.play.at == 1 && s.play.next == s.play.track
+}
+test "changing the loop changes what is queued" {
+    let s = demo(2)
+    pick(mut s, 1)
+    assert s.play.next == s.panes[0].tracks[0].id
+    update(mut s, .Loop)
+    assert s.play.next == s.play.track
+    update(mut s, .Loop)
+    assert s.play.next == 0
 }
 test "shuffled, every track plays once before any plays again" {
     for seed in 1..40 {

@@ -17,6 +17,12 @@ pub struct Saved {
     pub volume: f64 = 0.8
     pub wave: bool = false
     pub shuffle: bool = false
+    /// 0 off, 1 the list, 2 one track.
+    pub loops: u64 = 1
+    /// The code guests need, kept so that an address stays good.
+    pub code: str = ""
+    /// The address last joined.
+    pub join: str = ""
     pub servers: Vec<Server> = []
     pub a: Vec<SavedTrack> = []
     pub b: Vec<SavedTrack> = []
@@ -40,7 +46,8 @@ pub fn State.to_saved(s: State) -> str {
         servers.push(Server { key: v.key.clone(), name: v.name.clone(), url: v.url.clone(), user: v.user.clone(), user_id: v.user_id.clone(), token: v.token.clone() })
     }
     std.json.encode(Saved {
-        device: s.device.clone(), volume: s.volume.to_f64(), wave: s.viz.kind == .Wave, shuffle: s.shuffle, servers
+        device: s.device.clone(), volume: s.volume.to_f64(), wave: s.viz.kind == .Wave, shuffle: s.shuffle
+        loops: match s.loops { .Off => 0, .List => 1, .One => 2 }, code: s.stream.code.clone(), join: s.stream.join.clone(), servers
         a: s.saved_pane(0), b: s.saved_pane(1), c: s.saved_pane(2), d: s.saved_pane(3), e: s.saved_pane(4)
     })
 }
@@ -52,6 +59,9 @@ pub fn State.restore(mut s: State, text: str) -> bool {
     s.volume = std.f32.clamp(v.volume.to_f32(), 0.0, 1.0)
     s.viz.kind = if v.wave { .Wave } else { .Bars }
     s.shuffle = v.shuffle
+    s.loops = if v.loops == 0 { .Off } else if v.loops == 2 { .One } else { .List }
+    s.stream.code = v.code.clone()
+    s.stream.join = v.join.clone()
     s.servers = std.mem.take(mut v.servers)
     let a = std.mem.take(mut v.a)
     let b = std.mem.take(mut v.b)

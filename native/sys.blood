@@ -19,6 +19,15 @@ extern service Sys {
     fn read(id: u64, path: [u8], off: u64, len: u64) = "bp_read";
     fn files_peek(mut meta: [u64]) -> u64 = "bp_files_peek";
     fn files_take(mut out: [u8]) -> u64 = "bp_files_take";
+    fn share_start(port: u64, code: [u8]) = "bp_share_start";
+    fn share_stop() = "bp_share_stop";
+    /// Up to two seconds for the router to forget the port. For the way out.
+    fn share_wait() = "bp_share_wait";
+    fn share_air(gen: u64, src: [u8], dur_ms: u64, next_gen: u64, next: [u8], next_ms: u64, state: [u8]) = "bp_share_air";
+    fn share_status(mut out: [u64]) = "bp_share_status";
+    fn share_text(what: u64, mut out: [u8]) -> u64 = "bp_share_text";
+    fn fetch(id: u64, name: [u8], url: [u8]) = "bp_fetch";
+    fn fetched(mut meta: [u64], mut out: [u8]) -> u64 = "bp_fetched";
     fn dialog(folder: u64, pane: u64) = "bp_dialog_open";
     fn dialog_failed() -> u64 = "bp_dialog_failed";
     fn config_dir(mut out: [u8]) -> u64 = "bp_config_dir";

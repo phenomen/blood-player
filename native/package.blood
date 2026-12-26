@@ -10,9 +10,11 @@ Package {
     ffi: .Some { value: Ffi {
         symbols: ["bp_*", "blood_ui_drop_*"]
         common: Link {
-            c_sources: ["c/common.c", "c/net.c", "c/files.c", "c/audio.c", "c/miniaudio_impl.c"]
+            c_sources: ["c/common.c", "c/net.c", "c/files.c", "c/audio.c", "c/share.c", "c/keep.c", "c/miniaudio_impl.c"
+                "vendor/miniupnpc/addr_is_reserved.c", "vendor/miniupnpc/connecthostport.c", "vendor/miniupnpc/igd_desc_parse.c", "vendor/miniupnpc/minisoap.c", "vendor/miniupnpc/minissdpc.c", "vendor/miniupnpc/miniupnpc.c", "vendor/miniupnpc/miniwget.c"
+                "vendor/miniupnpc/minixml.c", "vendor/miniupnpc/portlistingparse.c", "vendor/miniupnpc/receivedata.c", "vendor/miniupnpc/upnpcommands.c", "vendor/miniupnpc/upnpdev.c", "vendor/miniupnpc/upnperrors.c", "vendor/miniupnpc/upnpreplyparse.c"]
             include_dirs: ["c"]
-            c_flags: ["-std=gnu23", "-O2"]
+            c_flags: ["-std=gnu23", "-O2", "-DMINIUPNP_STATICLIB", "-DMINIUPNPC_SET_SOCKET_TIMEOUT"]
         }
         linux: Link {
             c_sources: ["c/os_linux.c"]
@@ -21,7 +23,7 @@ Package {
         }
         windows: Link {
             c_sources: ["c/os_win.c"]
-            libs: ["winhttp", "ole32", "shell32", "bcrypt", "user32", "advapi32", "uuid"]
+            libs: ["winhttp", "ole32", "shell32", "bcrypt", "user32", "advapi32", "uuid", "ws2_32", "iphlpapi"]
         }
     } }
 }

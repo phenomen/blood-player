@@ -48,7 +48,11 @@ pub struct Album {
 }
 
 @derive(Copy, Eq)
-pub enum Panel { Tracks, Servers, Login, Albums }
+pub enum Panel { Tracks, Servers, Login, Albums, Stream }
+
+/// What happens at the end: silence, the list again, or the same track again.
+@derive(Copy, Eq)
+pub enum Loop { Off, List, One }
 
 pub struct Pane {
     pub tracks: Vec<Track> = []
@@ -77,10 +81,14 @@ pub struct Play {
     pub at: u64 = 0
     pub pane: u64 = 0
     pub paused: bool = false
+    /// Would sound, but waits: for the guests' downloads, or for the host.
+    pub hold: bool = false
     pub pos_ms: u64 = 0
     pub waiting: bool = false
     pub next_gen: u64 = 0
     pub next: u64 = 0
+    /// The engine has the next track.
+    pub queued: bool = false
     pub seek_ms: u64 = 0
     pub seek_seq: u64 = 0
     pub seek_done: u64 = 0
@@ -106,6 +114,14 @@ pub enum Cmd {
     Http { id: u64, method: str, url: str, headers: str, body: str }
     Read { id: u64, src: str, off: u64, len: u64 }
     Save
+    /// Opens or closes the port guests connect to.
+    Share { on: bool, port: u64, code: str }
+    /// What guests may have: `state` as they read it, and where the two tracks come from.
+    Air { gen: u64, src: str, headers: str, dur_ms: u64, next_gen: u64, next: str, next_headers: str, next_ms: u64, state: str }
+    /// Downloads one of the host's tracks, instead of any other. No name only ends that.
+    Fetch { id: u64, name: str, url: str }
+    /// Puts text on the clipboard.
+    Copy { text: str }
 }
 
 pub struct Audio {
@@ -122,7 +138,7 @@ pub struct Audio {
 }
 
 @derive(Copy, Eq)
-pub enum Ask { Find { pane: u64 }, Login { pane: u64 }, Albums { pane: u64 }, Tracks { pane: u64 } }
+pub enum Ask { Find { pane: u64 }, Login { pane: u64 }, Albums { pane: u64 }, Tracks { pane: u64 }, State, Told }
 
 pub struct Call {
     pub id: u64
@@ -159,6 +175,8 @@ pub struct State {
     pub last: u64 = 0
     pub volume: f32 = 0.8
     pub shuffle: bool = false
+    pub loops: Loop = .List
+    pub stream: Stream = Stream {}
     /// Tracks played before the current one, oldest first. Back follows it when shuffling.
     pub trail: Vec<u64> = []
     /// Random state. The time of each draw is mixed in, so a host without a seed still varies.
@@ -224,6 +242,9 @@ pub fn State.server_ix(s: State, key: str) -> u64 {
 pub fn State.animating(s: State) -> bool {
     (s.play.gen != 0 && !s.play.paused) || s.viz.live
 }
+
+/// Whether the current track is to be heard right now.
+pub fn State.sounding(s: State) -> bool { s.play.gen != 0 && !s.play.paused && !s.play.hold && !s.play.waiting }
 
 pub fn clock(ms: u64) -> str {
     let t = ms / 1000

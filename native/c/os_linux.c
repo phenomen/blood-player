@@ -372,6 +372,30 @@ uint64_t bp_load(const uint8_t *path_, size_t path_len, uint8_t *out, size_t cap
     free(path);
     return size;
 }
+bool bp_file_stamp(const char *path, uint64_t *size, uint64_t *date) {
+    struct stat st;
+    if (stat(path, &st) != 0) return false;
+    *size = (uint64_t)st.st_size;
+    *date = (uint64_t)st.st_mtim.tv_sec * 1000000000u + (uint64_t)st.st_mtim.tv_nsec;
+    return true;
+}
+bool bp_file_touch(const char *path) { return utimensat(AT_FDCWD, path, NULL, 0) == 0; }
+bool bp_file_remove(const char *path) { return unlink(path) == 0; }
+bool bp_file_move(const char *from, const char *to) { return rename(from, to) == 0; }
+FILE *bp_file_create(const char *path) {
+    // An empty private file first, which also makes the folders.
+    return bp_save_private((const uint8_t *)path, strlen(path), NULL, 0u) ? fopen(path, "r+be") : NULL;
+}
+void bp_nap(uint32_t ms) {
+    struct timespec ts = { .tv_sec = ms / 1000u, .tv_nsec = (long)(ms % 1000u) * 1000000L };
+    (void)nanosleep(&ts, NULL);
+}
+uint64_t bp_cache_dir(uint8_t *out, size_t cap) {
+    const char *xdg = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
+    int n = xdg && xdg[0] == '/' ? snprintf((char *)out, cap, "%s/blood-player/stream", xdg)
+          : home && home[0] ? snprintf((char *)out, cap, "%s/.cache/blood-player/stream", home) : 0;
+    return n > 0 && (size_t)n < cap ? (uint64_t)n : 0u;
+}
 uint64_t bp_random(void) {
     uint64_t v = 0u;
     if (getentropy(&v, sizeof v) != 0) v = (uint64_t)time(NULL) * 2654435761u ^ (uint64_t)getpid();
