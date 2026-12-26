@@ -97,7 +97,11 @@ uint64_t bp_ffmpeg_here(void) { return bp_ffmpeg_present(); }
 
 // ---------------------------------------------------------------- font
 
-const uint8_t bp_font[] = {
-#embed "../../assets/GeistMono-Regular.ttf"
+static const uint8_t regular[] = {
+#embed "../../assets/OpenMono-Regular.ttf"
 };
-const size_t bp_font_len = sizeof bp_font;
+static const uint8_t bold[] = {
+#embed "../../assets/OpenMono-Bold.ttf"
+};
+const uint8_t *const bp_font[2] = { regular, bold };
+const size_t bp_font_len[2] = { sizeof regular, sizeof bold };

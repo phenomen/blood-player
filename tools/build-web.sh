@@ -12,5 +12,5 @@ mkdir -p dist/web
 blood build web --cdylib --target wasm32-unknown-unknown -o dist/web/surface.wasm
 cp pkg/ui/web/js/abi.js pkg/ui/web/js/trap.js pkg/ui/web/js/host.js pkg/ui/web/js/window.js pkg/ui/web/js/render.js pkg/ui/web/js/editor.js dist/web/
 cp web/www/* dist/web/
-cp assets/GeistMono-Regular.woff2 dist/web/
+cp assets/OpenMono-Regular.woff2 assets/OpenMono-Bold.woff2 dist/web/
 ls -l dist/web/surface.wasm

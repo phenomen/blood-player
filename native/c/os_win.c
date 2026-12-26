@@ -14,8 +14,8 @@
 #pragma comment(linker, "/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup")
 #endif
 
-extern const uint8_t bp_font[];
-extern const size_t bp_font_len;
+extern const uint8_t *const bp_font[2];
+extern const size_t bp_font_len[2];
 
 static wchar_t *wide(const char *s, int n) {                  // n -1: NUL-terminated
     int k = MultiByteToWideChar(CP_UTF8, 0u, s, n, NULL, 0);
@@ -500,17 +500,18 @@ uint64_t bp_save_private(const uint8_t *path_, size_t path_len, const uint8_t *d
     return ok;
 }
 // DirectWrite opens fonts by path, so the embedded one is kept in the local app folder.
-uint64_t bp_font_path(uint8_t *out, size_t cap) {
+uint64_t bp_font_path(uint64_t bold, uint8_t *out, size_t cap) {
+    size_t which = bold ? 1u : 0u, len = bp_font_len[which];
     uint64_t n = folder_of(&FOLDERID_LocalAppData, out, cap);
     if (n == 0u) return 0u;
-    int k = snprintf((char *)out + n, cap - n, "\\GeistMono-Regular.ttf");
+    int k = snprintf((char *)out + n, cap - n, "\\OpenMono-%s.ttf", which ? "Bold" : "Regular");
     if (k <= 0 || (size_t)k >= cap - n) return 0u;
     n += (uint64_t)k;
-    uint8_t *old = malloc(bp_font_len);
+    uint8_t *old = malloc(len);
     uint64_t size = 0u;
-    bool same = old && bp_read_at((const char *)out, 0u, old, bp_font_len, &size) == bp_font_len && size == bp_font_len && memcmp(old, bp_font, bp_font_len) == 0;
+    bool same = old && bp_read_at((const char *)out, 0u, old, len, &size) == len && size == len && memcmp(old, bp_font[which], len) == 0;
     free(old);
-    return same || bp_save_private(out, n, bp_font, bp_font_len) ? n : 0u;
+    return same || bp_save_private(out, n, bp_font[which], len) ? n : 0u;
 }
 uint64_t bp_random(void) {
     uint64_t v = 0u;

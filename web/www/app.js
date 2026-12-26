@@ -176,7 +176,7 @@ if (navigator.mediaSession) {
   for (const [name, code] of [['play', ' '], ['pause', ' '], ['nexttrack', 'n'], ['previoustrack', 'p']]) navigator.mediaSession.setActionHandler(name, key(code))
 }
 
-await document.fonts.load('11px "Geist Mono"').catch(() => {})
+await Promise.all(['', 'bold '].map(weight => document.fonts.load(weight + '11px "Open Mono"'))).catch(() => {})
 await start({
   captureScroll: true,
   // A few hundred flat rectangles need no GPU pipeline, and a lost GPU device would end the page.

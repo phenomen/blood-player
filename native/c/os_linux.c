@@ -17,8 +17,8 @@
 #include <unistd.h>
 
 extern char **environ;
-extern const uint8_t bp_font[];
-extern const size_t bp_font_len;
+extern const uint8_t *const bp_font[2];
+extern const size_t bp_font_len[2];
 
 // ---------------------------------------------------------------- threads
 
@@ -422,14 +422,17 @@ uint64_t bp_save_private(const uint8_t *path_, size_t path_len, const uint8_t *d
 }
 
 // FreeType opens fonts by path, so the embedded one is served from an anonymous file.
-uint64_t bp_font_path(uint8_t *out, size_t cap) {
-    static int fd = -1;
+uint64_t bp_font_path(uint64_t bold, uint8_t *out, size_t cap) {
+    size_t which = bold ? 1u : 0u, len = bp_font_len[which];
+    static int fds[2] = { -1, -1 };
+    int fd = fds[which];
     if (fd < 0) {
-        fd = memfd_create("GeistMono.ttf", MFD_CLOEXEC);
-        for (size_t at = 0u; fd >= 0 && at < bp_font_len;) {
-            ssize_t w = write(fd, bp_font + at, bp_font_len - at);
+        fd = memfd_create("OpenMono.ttf", MFD_CLOEXEC);
+        for (size_t at = 0u; fd >= 0 && at < len;) {
+            ssize_t w = write(fd, bp_font[which] + at, len - at);
             if (w <= 0) { close(fd); fd = -1; } else at += (size_t)w;
         }
+        fds[which] = fd;
     }
     int n = fd >= 0 ? snprintf((char *)out, cap, "/proc/self/fd/%d", fd) : 0;
     return n > 0 && (size_t)n < cap ? (uint64_t)n : 0u;

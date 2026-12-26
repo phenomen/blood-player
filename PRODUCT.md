@@ -43,7 +43,8 @@ Local folders and a Jellyfin server play side by side in two plain playlists, wi
 ## Brand Commitments
 
 - The name is Blood Player.
-- Black and orange, square corners, Geist Mono. [DESIGN.md](DESIGN.md) says how they are used.
+- It wears Blood's official look: its near-black and red, and Open Mono, but not its logo. [DESIGN.md](DESIGN.md) says
+  how they are used.
 
 ## Evidence on Hand
 

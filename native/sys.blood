@@ -34,7 +34,8 @@ extern service Sys {
     fn config_dir(mut out: [u8]) -> u64 = "bp_config_dir";
     fn load(path: [u8], mut out: [u8]) -> u64 = "bp_load";
     fn save(path: [u8], data: [u8]) -> u64 = "bp_save_private";
-    fn font(mut out: [u8]) -> u64 = "bp_font_path";
+    /// 0 for the regular weight, 1 for the bold one.
+    fn font(bold: u64, mut out: [u8]) -> u64 = "bp_font_path";
     fn random() -> u64 = "bp_random";
     fn drop_len() -> u64 = "blood_ui_drop_len";
     fn drop_take(mut out: [u8]) -> u64 = "blood_ui_drop_take";

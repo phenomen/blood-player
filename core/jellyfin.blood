@@ -1,7 +1,7 @@
 /// Jellyfin's HTTP API: addresses, headers and the few answers the player reads.
 namespace player.jellyfin
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 
 /// What to try for an address as typed. A name without a scheme is tried over HTTPS first.
 pub fn bases(typed: str) -> Vec<str> {

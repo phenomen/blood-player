@@ -177,8 +177,10 @@ pub fn main() -> u8 needs { std.sys.Env } {
         let h = Host {}
         start(mut s, mut h)
         let font = zeros(256)
-        let font_n = Sys.font(mut font)
-        r.font(player.FACE, text(font, font_n))
+        for bold in 0..2 {
+            let font_n = Sys.font(bold, mut font)
+            r.font(if bold == 1 { player.STAMP_FACE } else { player.FACE }, text(font, font_n))
+        }
         let args = std.os.args()
         let headless = args.contains("--headless-render")
         open_args(args)

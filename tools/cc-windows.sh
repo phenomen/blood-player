@@ -28,5 +28,5 @@ ld=$(command -v ld.lld) || {
     ld="$root/.deps/lld/usr/bin/ld.lld"
     export LD_LIBRARY_PATH="$root/.deps/lld/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 }
-exec clang --ld-path="$ld" -nostdlib -L"$mingw/lib" "$mingw/lib/crt2.o" "$@" "$rt" \
+exec clang --ld-path="$ld" -nostdlib -L"$mingw/lib" "$mingw/lib/crt2.o" "$@" "$rt" "$root/assets/blood-player.res" \
     -Wl,--subsystem,windows -Wl,--gc-sections -Wl,--icf=safe -Wl,-s -Wl,--no-insert-timestamp -Wl,--start-group -lmingw32 -lmingwex -lucrt -lkernel32 -ladvapi32 -Wl,--end-group
