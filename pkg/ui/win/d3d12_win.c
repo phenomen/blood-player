@@ -773,10 +773,12 @@ struct UiGpu {
     ID3D12Resource             *atlas_tex;
     ID3D12Resource             *atlas_upload;
     uint8_t                    *atlas_upload_ptr;
+    uint64_t                    atlas_upload_cap;
     // Lazily allocated R8G8B8A8_UNORM companion ClearType 3x1 atlas (0 B until first CT draw).
     ID3D12Resource             *atlas_ct_tex;
     ID3D12Resource             *atlas_ct_upload;
     uint8_t                    *atlas_ct_upload_ptr;
+    uint64_t                    atlas_ct_upload_cap;
     ID3D12Resource             *dummy_tex;
 
     // Uploaded & external image slots.
@@ -1456,12 +1458,14 @@ static void release_gpu_objects(UiGpu *g, bool skip_wait, bool keep_retained) {
         ID3D12Resource_Unmap(g->atlas_ct_upload, 0u, NULL);
         g->atlas_ct_upload_ptr = NULL;
     }
+    g->atlas_ct_upload_cap = 0uLL;
     COM_RELEASE(g->atlas_ct_upload);
     COM_RELEASE(g->atlas_ct_tex);
     if (g->atlas_upload && g->atlas_upload_ptr) {
         ID3D12Resource_Unmap(g->atlas_upload, 0u, NULL);
         g->atlas_upload_ptr = NULL;
     }
+    g->atlas_upload_cap = 0uLL;
     COM_RELEASE(g->atlas_upload);
     COM_RELEASE(g->atlas_tex);
     if (g->ring_buf && g->ring_ptr) {
@@ -1551,6 +1555,28 @@ static bool grow_image_ring_buf(UiGpu *g, uint32_t ri, uint32_t need) {
     return next >= need;
 }
 
+// Makes an atlas upload buffer hold at least `need` bytes. UPLOAD memory stays resident whole, so it is
+// sized to the rows being uploaded. The GPU must be done with the old buffer (wait on atlas_fence).
+static bool grow_atlas_upload(ID3D12Device *dev, ID3D12Resource **buf, uint8_t **ptr, uint64_t *cap, uint64_t need) {
+    if (*buf && *ptr && need <= *cap) return true;
+    uint64_t next = 256uLL * 1024uLL;
+    while (next < need) next *= 2uLL;
+    ID3D12Resource *up = create_buffer(dev, D3D12_HEAP_TYPE_UPLOAD, next, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!up) return false;
+    D3D12_RANGE zero_r = { 0u, 0u };
+    uint8_t *p = NULL;
+    if (FAILED(ID3D12Resource_Map(up, 0u, &zero_r, (void **)&p)) || !p) {
+        COM_RELEASE(up);
+        return false;
+    }
+    if (*buf && *ptr) ID3D12Resource_Unmap(*buf, 0u, NULL);
+    COM_RELEASE(*buf);
+    *buf = up;
+    *ptr = p;
+    *cap = next;
+    return true;
+}
+
 static bool create_gpu_objects(UiGpu *g) {
     ID3D12Device *dev = g->shared->device;
     g->dev_gen = g->shared->generation;
@@ -1617,11 +1643,9 @@ static bool create_gpu_objects(UiGpu *g) {
     }
     g->image_short_reported = false;
 
-    // 4. R8 2048x2048 glyph atlas texture + upload buffer.
+    // 4. R8 2048x2048 glyph atlas texture. Its upload buffer comes with the first upload.
     g->atlas_tex = create_tex2d(dev, UI_ATLAS_DIM, UI_ATLAS_DIM, DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, NULL);
-    g->atlas_upload = create_buffer(dev, D3D12_HEAP_TYPE_UPLOAD, (uint64_t)UI_ATLAS_DIM * UI_ATLAS_DIM, D3D12_RESOURCE_STATE_GENERIC_READ);
-    if (!g->atlas_tex || !g->atlas_upload) return false;
-    if (FAILED(ID3D12Resource_Map(g->atlas_upload, 0u, &zero_r, (void **)&g->atlas_upload_ptr)) || !g->atlas_upload_ptr) return false;
+    if (!g->atlas_tex) return false;
     write_tex_srv(dev, g->atlas_tex, DXGI_FORMAT_R8_UNORM, srv_cpu(g, SRV_SLOT_ATLAS));
 
     // 5. Dummy 1x1 transparent RGBA8 texture (bound when no image slot is selected).
@@ -1638,29 +1662,15 @@ static bool create_gpu_objects(UiGpu *g) {
 
 static bool ensure_ct_atlas_gpu(UiGpu *g) {
     if (!g || !g->shared || !g->shared->device || !g->srv_heap) return false;
-    if (g->atlas_ct_tex && g->atlas_ct_upload && g->atlas_ct_upload_ptr) return true;
+    if (g->atlas_ct_tex) return true;
     ID3D12Device *dev = g->shared->device;
-    uint64_t bytes = (uint64_t)UI_ATLAS_DIM * UI_ATLAS_DIM * 4uLL;
     ID3D12Resource *tex = create_tex2d(
         dev, UI_ATLAS_DIM, UI_ATLAS_DIM, DXGI_FORMAT_R8G8B8A8_UNORM,
         D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, NULL
     );
-    ID3D12Resource *up = tex
-        ? create_buffer(dev, D3D12_HEAP_TYPE_UPLOAD, bytes, D3D12_RESOURCE_STATE_GENERIC_READ)
-        : NULL;
-    uint8_t *ptr = NULL;
-    D3D12_RANGE zero_r = { 0u, 0u };
-    HRESULT mhr = up ? ID3D12Resource_Map(up, 0u, &zero_r, (void **)&ptr) : E_OUTOFMEMORY;
-    if (!tex || !up || FAILED(mhr) || !ptr) {
-        if (up && SUCCEEDED(mhr)) ID3D12Resource_Unmap(up, 0u, &zero_r);
-        COM_RELEASE(up);
-        COM_RELEASE(tex);
-        return false;
-    }
+    if (!tex) return false;
     write_tex_srv(dev, tex, DXGI_FORMAT_R8G8B8A8_UNORM, srv_cpu(g, SRV_SLOT_ATLAS_CT));
     g->atlas_ct_tex = tex;
-    g->atlas_ct_upload = up;
-    g->atlas_ct_upload_ptr = ptr;
     return true;
 }
 
@@ -3510,7 +3520,7 @@ uint64_t ui_gpu_render(
             need_ct = ui_text_take_dirty_rgba(g->text, &cy0, &cy1) && cy1 > cy0;
             if (!had_ct_tex) {
                 cy0 = 0u;
-                cy1 = UI_ATLAS_DIM;
+                cy1 = ui_text_used_rows(g->text);
                 need_ct = true;
             }
             ct_ready = true;
@@ -3527,9 +3537,23 @@ uint64_t ui_gpu_render(
             return 0uLL;
         }
     }
+    // Without room to upload, the rows stay dirty for the next frame.
+    if (need_r8 && !grow_atlas_upload(
+            g->shared->device, &g->atlas_upload, &g->atlas_upload_ptr, &g->atlas_upload_cap,
+            (uint64_t)(dy1 - dy0) * UI_ATLAS_DIM)) {
+        ui_text_mark_dirty_range(g->text, dy0, dy1);
+        need_r8 = false;
+    }
+    if (need_ct && !grow_atlas_upload(
+            g->shared->device, &g->atlas_ct_upload, &g->atlas_ct_upload_ptr, &g->atlas_ct_upload_cap,
+            (uint64_t)(cy1 - cy0) * UI_ATLAS_DIM * 4uLL)) {
+        ui_text_mark_dirty_rgba_range(g->text, cy0, cy1);
+        need_ct = false;
+        ct_ready = false;
+    }
     if (need_r8) {
         uint32_t rows = dy1 - dy0;
-        memcpy(g->atlas_upload_ptr + (size_t)dy0 * UI_ATLAS_DIM, ui_text_atlas(g->text) + (size_t)dy0 * UI_ATLAS_DIM, (size_t)rows * UI_ATLAS_DIM);
+        memcpy(g->atlas_upload_ptr, ui_text_atlas(g->text) + (size_t)dy0 * UI_ATLAS_DIM, (size_t)rows * UI_ATLAS_DIM);
         barrier_transition(g->cmd, g->atlas_tex, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
         D3D12_TEXTURE_COPY_LOCATION dst_loc = {
             .pResource = g->atlas_tex,
@@ -3540,7 +3564,7 @@ uint64_t ui_gpu_render(
             .pResource = g->atlas_upload,
             .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
             .PlacedFootprint = {
-                .Offset = (uint64_t)dy0 * UI_ATLAS_DIM,
+                .Offset = 0uLL,
                 .Footprint = {
                     .Format = DXGI_FORMAT_R8_UNORM,
                     .Width = UI_ATLAS_DIM,
@@ -3556,7 +3580,7 @@ uint64_t ui_gpu_render(
     if (need_ct) {
         uint32_t rows = cy1 - cy0;
         const uint32_t pitch = UI_ATLAS_DIM * 4u;
-        memcpy(g->atlas_ct_upload_ptr + (size_t)cy0 * pitch, ct_rgba + (size_t)cy0 * pitch, (size_t)rows * pitch);
+        memcpy(g->atlas_ct_upload_ptr, ct_rgba + (size_t)cy0 * pitch, (size_t)rows * pitch);
         barrier_transition(g->cmd, g->atlas_ct_tex, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
         D3D12_TEXTURE_COPY_LOCATION dst_loc = {
             .pResource = g->atlas_ct_tex,
@@ -3567,7 +3591,7 @@ uint64_t ui_gpu_render(
             .pResource = g->atlas_ct_upload,
             .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
             .PlacedFootprint = {
-                .Offset = (uint64_t)cy0 * pitch,
+                .Offset = 0uLL,
                 .Footprint = {
                     .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
                     .Width = UI_ATLAS_DIM,

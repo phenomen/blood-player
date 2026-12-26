@@ -15,6 +15,7 @@ Changes from upstream:
 | `ui/linux/wayland_linux.c` | Accepts file drags and reports hover |
 | `ui/linux/text_linux.c` | Finds an installed font for scripts the first two lack, and shapes each stretch in its own direction |
 | `ui/win/shell_win.c` | Handles `WM_DROPFILES`, gives windows the program's icon |
+| `ui/win/text_win.c`, `ui/win/d3d12_win.c`, `ui/win/ui_win.h` | Clears and uploads only the glyph atlas rows in use, which saves about 40 MB of RAM |
 | `ui/package.blood`, other `package.blood` | Lists the new files, drops the test packages |
 | `ui/web/surface.blood` | `Surface.invalidate` |
 | `ui/slab/slab.blood`, `ui/slab/field.blood` | Optional text selection background for single-line fields |

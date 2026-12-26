@@ -138,6 +138,7 @@ uint32_t       ui_text_shape_band(
     GlyphInst *out, uint32_t start, uint32_t cap,
     ClipRect *clips, uint32_t *clip_count, uint32_t clip_cap, uint32_t frame_clips
 );
+uint32_t       ui_text_used_rows(const UiText *t);
 bool           ui_text_take_dirty(UiText *t, uint32_t *y0, uint32_t *y1);
 const uint8_t *ui_text_atlas(const UiText *t);
 // Forces the entire atlas dirty (e.g., after D3D12 device-removed recovery rebuilds the GPU atlas).

@@ -473,14 +473,22 @@ static uint16_t intern_face(UiText *t, IDWriteFontFace *face, DWRITE_FONT_METRIC
     return id;
 }
 
+// Rows that hold glyphs, with the empty row below them. Clearing and uploading only these keeps the
+// untouched rest of the atlases and of their upload buffers out of RAM.
+uint32_t ui_text_used_rows(const UiText *t) {
+    uint32_t rows = t ? t->shelf_y + t->shelf_h + 1u : 0u;
+    return rows > UI_ATLAS_DIM ? UI_ATLAS_DIM : rows;
+}
+
 static void forget_glyphs(UiText *t) {
+    uint32_t rows = ui_text_used_rows(t);
     clear_shape_cache(t);
     memset(t->glyphs, 0, sizeof(t->glyphs));
-    memset(t->atlas, 0, (size_t)UI_ATLAS_DIM * UI_ATLAS_DIM);
+    memset(t->atlas, 0, (size_t)rows * UI_ATLAS_DIM);
     if (t->atlas_rgba) {
-        memset(t->atlas_rgba, 0, (size_t)UI_ATLAS_DIM * UI_ATLAS_DIM * 4u);
+        memset(t->atlas_rgba, 0, (size_t)rows * UI_ATLAS_DIM * 4u);
         t->ct_dirty_y0 = 0u;
-        t->ct_dirty_y1 = UI_ATLAS_DIM;
+        t->ct_dirty_y1 = rows;
     } else {
         t->ct_dirty_y0 = UI_ATLAS_DIM;
         t->ct_dirty_y1 = 0u;
@@ -489,7 +497,7 @@ static void forget_glyphs(UiText *t) {
     t->shelf_y = 1u;
     t->shelf_h = 0u;
     t->dirty_y0 = 0u;
-    t->dirty_y1 = UI_ATLAS_DIM;
+    t->dirty_y1 = rows;
     t->atlas_full = false;
     clear_face_cache(t);
     for (uint32_t i = 0u; i < UI_FACE_SLOTS; i++) {
@@ -1174,7 +1182,7 @@ static bool ensure_ct_atlas(UiText *t) {
             }
         }
         t->ct_dirty_y0 = 0u;
-        t->ct_dirty_y1 = UI_ATLAS_DIM;
+        t->ct_dirty_y1 = ui_text_used_rows(t);
     }
     return true;
 }
@@ -1362,13 +1370,14 @@ static const GlyphEntry *raster_glyph(
                 }
             }
         }
-        if (ay < t->ct_dirty_y0) t->ct_dirty_y0 = ay;
-        if (ay + uh > t->ct_dirty_y1) t->ct_dirty_y1 = ay + uh;
+        if (ay - 1u < t->ct_dirty_y0) t->ct_dirty_y0 = ay - 1u;
+        if (ay + uh + 1u > t->ct_dirty_y1) t->ct_dirty_y1 = ay + uh + 1u;
     }
     t->shelf_x += uw + 1u;
     if (uh > t->shelf_h) t->shelf_h = uh;
-    if (ay < t->dirty_y0) t->dirty_y0 = ay;
-    if (ay + uh > t->dirty_y1) t->dirty_y1 = ay + uh;
+    // The empty rows around the glyph go along: the texture may still hold older glyphs there.
+    if (ay - 1u < t->dirty_y0) t->dirty_y0 = ay - 1u;
+    if (ay + uh + 1u > t->dirty_y1) t->dirty_y1 = ay + uh + 1u;
     *e = (GlyphEntry){
         .key = key,
         .x = (uint16_t)ax,
@@ -2083,10 +2092,10 @@ const uint8_t *ui_text_atlas(const UiText *t) {
 void ui_text_mark_all_dirty(UiText *t) {
     if (!t) return;
     t->dirty_y0 = 0u;
-    t->dirty_y1 = UI_ATLAS_DIM;
+    t->dirty_y1 = ui_text_used_rows(t);
     if (t->atlas_rgba) {
         t->ct_dirty_y0 = 0u;
-        t->ct_dirty_y1 = UI_ATLAS_DIM;
+        t->ct_dirty_y1 = ui_text_used_rows(t);
     }
 }
 
