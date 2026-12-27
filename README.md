@@ -5,7 +5,7 @@ A small, fast music player for Windows, Linux (Wayland) and the browser, written
 Five playlists, no library. Open or drop files and folders, or play from a Jellyfin server. A host can stream what plays
 to connected clients, wherever they are.
 
-<img src="assets/screenshot.png" width="360" alt="Blood Player playing a song from a playlist of twelve songs in twelve languages">
+<img src="assets/screenshot.png" width="360" alt="Blood Player playing a song from a playlist of ten tracks from RPG soundtracks">
 
 ## Use
 
