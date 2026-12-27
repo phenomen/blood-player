@@ -722,13 +722,15 @@ fn stream(s: State, mut v: ui.View<Msg>, g: Geo) {
                 label(mut v, "who", who, fixed(w), 16.0, WHITE)
                 if s.stream.port == .Open {
                     let wan = s.stream_address(true)
-                    fact(mut v, "wan", "Internet", if wan.is_empty() { if s.stream.router == .Asking { "Asking the router..." } else { "YOUR_IP:$PORT/${s.stream.code}" } } else { wan.clone() }, w, if wan.is_empty() || s.stream.router != .Open { GREY } else { WHITE })
+                    fact(mut v, "wan", "Internet", if wan.is_empty() { if s.stream.router == .Asking { "Asking the router..." } else { "YOUR_IP:$PORT/${s.stream.code}" } } else { wan.clone() }, w, if wan.is_empty() { GREY } else { WHITE })
                     let lan = s.stream_address(false)
                     fact(mut v, "lan", "Local", if lan.is_empty() { "No network" } else { lan.clone() }, w, if lan.is_empty() { GREY } else { WHITE })
                     text = if s.play.hold && s.behind() > 0 { "${waiting_for(s.behind())} Press Play to start without them." } else { match s.stream.router {
-                        .Asking => ""
-                        .Open => "The router allowed the port. Press COPY to save IP to the clipboard.."
-                        .Closed => "The router did not open the port. For clients outside, forward TCP port $PORT to this computer."
+                        .Asking => if wan.is_empty() { "" } else { "Checking the port..." }
+                        .Open => "The port is open. Press COPY and send the address to clients."
+                        // The whole sentence takes four lines in the narrowest window.
+                        .Closed => if h < 140.0 { "Clients can't connect? Forward TCP port $PORT to this computer." }
+                            else { "Could not confirm the port is open. If clients can't connect, forward TCP port $PORT to this computer." }
                         .Shared => "Your provider shares one address among customers, so clients outside need a VPN such as Tailscale."
                     } }
                 }

@@ -46,7 +46,12 @@ last part is a code: nobody gets in without it, and it stays the same from one s
 usual.
 
 - Clients outside your network reach you through TCP port 31005. Blood Player asks the router to open it (UPnP) and takes
-  that back when you stop. If the router refuses, forward the port to your computer by hand. The page says which it is.
+  that back when you stop. If the router does not answer or refuses, forward the port to your computer by hand.
+- The page then says whether the port is open. When it cannot confirm that, the port may still be: many routers do not
+  let you reach your own address from inside. It checks again every 30 seconds.
+- When the router does not tell your public address, Blood Player asks a public STUN server of Cloudflare or Google for
+  it, as video call apps do. The server sees your address, but neither the code nor what you play. With a VPN on, it may
+  be the VPN's address.
 - Some providers share one address among several customers. Forwarding cannot work there. Use a VPN such as Tailscale and
   give out your address in it, followed by `:31005/` and the code.
 - Your firewall may ask whether Blood Player may accept connections. It has to.

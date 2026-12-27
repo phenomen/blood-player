@@ -27,7 +27,8 @@ pub enum Role { Off, Host, Client }
 /// What the host's port is doing.
 @derive(Copy, Eq)
 pub enum Port { Opening, Open, Failed }
-/// Whether the router lets the internet in. `Shared` means the provider's address is not the host's alone.
+/// Whether the internet gets in. `Closed` means that nothing shows it does, `Shared` that the provider's address is
+/// not the host's alone.
 @derive(Copy, Eq)
 pub enum Router { Asking, Open, Closed, Shared }
 
@@ -242,13 +243,13 @@ fn State.let_go(mut s: State) {
     if !s.play.paused { s.cmds.push(.Pause { on: false }) }
 }
 
-/// The address to hand out: the public one when it is known to work, else the one for this network.
+/// The address to hand out: the public one when it is known, else the one for this network.
 pub fn State.stream_address(s: State, public: bool) -> str {
     let ip = if public { s.stream.wan.clone() } else { s.stream.lan.clone() }
     if ip.is_empty() { "" } else { "$ip:$PORT/${s.stream.code}" }
 }
 fn State.copy_address(mut s: State) {
-    let a = s.stream_address(s.stream.router == .Open)
+    let a = s.stream_address(true)
     if a.is_empty() { a = s.stream_address(false) }
     if a.is_empty() { return }
     s.say("Copied $a")

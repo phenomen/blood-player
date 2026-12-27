@@ -115,6 +115,11 @@ test "hosting opens the port with a lasting code" {
     s.cmds = []
     update(mut s, .CopyAddress)
     assert s.cmds[0] is .Copy { text } && text == "9.8.7.6:31005/$code"
+    // Known, but nothing shows that the port is open: still the one that clients outside need.
+    assert s.on_share(.Open, .Closed, Crowd { count: 2 }, "192.168.0.5", "9.8.7.7", "")
+    s.cmds = []
+    update(mut s, .CopyAddress)
+    assert s.cmds[0] is .Copy { text } && text == "9.8.7.7:31005/$code"
     s.cmds = []
     update(mut s, .HostEnd)
     assert s.stream.role == .Off && names(s) == "unshare "

@@ -12,6 +12,8 @@
 #else
 #define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <fcntl.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -72,6 +74,8 @@ static struct {
     struct { char id[NAME], have[2u * NAME + 2u]; uint64_t seen; uint32_t held; } clients[CLIENTS];
     uint32_t conns, busy;                                     // busy: transfers of the current track
     bool mapped;                                              // the router thread has something to take back
+    char word[NAME];                                          // what `knock` says, empty when nobody knocks
+    bool heard;
 } G = { .mu = BP_MUTEX_INIT, .cond = BP_COND_INIT };
 
 static uint64_t now_ms(void) {
@@ -430,6 +434,9 @@ static void serve(Conn *c) {
         if (!want[k]) from = strtoull(h + 2 + k, NULL, 10);
     }
     *end = '\0';
+    bp_lock(&G.mu);
+    if (G.word[0] && strncmp(q, "GET /", 5u) == 0 && strncmp(path, G.word, NAME - 1u) == 0) { G.heard = true; bp_wake_all(&G.cond); }
+    bp_unlock(&G.mu);
     size_t cl = strlen(code);
     if (strncmp(q, "GET /", 5u) == 0 && cl && strncmp(path, code, cl) == 0 && path[cl] == '/' && (stop = strchr(path, ' ')) != NULL) {
         *stop = '\0';
@@ -473,11 +480,90 @@ static bool is_shared_ip(const char *ip) {
     return sscanf(ip, "%u.%u.", &a, &b) == 2 && a == 100u && b >= 64u && b < 128u;
 }
 
-// Asks the router over UPnP to pass the port on, keeps asking while the session lasts, and takes it back.
+// This computer's address as the internet sees it, from a public STUN server (RFC 5389). A request says nothing but
+// that somebody asks. Several tries, since single packets may get lost.
+static bool ask_address(uint64_t run, char *out, size_t cap) {
+    static const char *const servers[][2] = { { "stun.cloudflare.com", "3478" }, { "stun.l.google.com", "19302" } };
+    const uint8_t cookie[4] = { 0x21u, 0x12u, 0xA4u, 0x42u };
+    for (uint32_t i = 0u; i < 4u && alive(run); i++) {
+        struct addrinfo want = { .ai_family = AF_INET, .ai_socktype = SOCK_DGRAM }, *to = NULL;
+        if (getaddrinfo(servers[i % 2u][0], servers[i % 2u][1], &want, &to) != 0 || !to) continue;
+        Sock s = socket(AF_INET, SOCK_DGRAM, 0);
+        // Connected, so only that server's packets come in.
+        bool up = s != NO_SOCK && connect(s, to->ai_addr, (socklen_t)to->ai_addrlen) == 0;
+        freeaddrinfo(to);
+        uint8_t q[20] = { 0u, 1u }, r[512];
+        uint64_t id[2] = { bp_random(), bp_random() };
+        memcpy(q + 4, cookie, 4u);
+        memcpy(q + 8, id, 12u);
+        bool found = false;
+        if (up && send(s, (const char *)q, (int)sizeof q, 0) == (int)sizeof q) {
+            struct pollfd p = { .fd = s, .events = POLLIN };
+            int got = poll(&p, 1u, 1000) > 0 ? (int)recv(s, (char *)r, (int)sizeof r, 0) : 0;
+            size_t n = got > 0 ? (size_t)got : 0u;
+            if (n >= 20u && r[0] == 1u && r[1] == 1u && memcmp(r + 4, q + 4, 16u) == 0) {
+                for (size_t at = 20u; at + 4u <= n && !found;) {
+                    uint32_t kind = (uint32_t)r[at] << 8 | r[at + 1u], len = (uint32_t)r[at + 2u] << 8 | r[at + 3u];
+                    const uint8_t *v = r + at + 4u;
+                    if (at + 4u + len > n) break;
+                    if ((kind == 0x20u || kind == 1u) && len >= 8u && v[1] == 1u) {
+                        uint8_t ip[4];
+                        for (uint32_t k = 0u; k < 4u; k++) ip[k] = kind == 0x20u ? v[4u + k] ^ cookie[k] : v[4u + k];
+                        found = ip[0] != 0u && inet_ntop(AF_INET, ip, out, (socklen_t)cap) != NULL;
+                    }
+                    at += 4u + ((len + 3u) & ~3u);
+                }
+            }
+        }
+        if (s != NO_SOCK) sock_close(s);
+        if (found) return true;
+    }
+    return false;
+}
+
+// Whether a connection to that address ends up here: knocks with a word only this computer knows, and sees whether
+// `serve` hears it. A no proves nothing, many routers do not lead their own side back in. The code is not sent,
+// since something else may live at the address.
+static bool knock(uint64_t run, const char *ip) {
+    char word[NAME], q[64];
+    snprintf(word, sizeof word, "%016llx", (unsigned long long)bp_random());
+    bp_lock(&G.mu);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)G.port) };
+    memcpy(G.word, word, sizeof word);
+    G.heard = false;
+    bp_unlock(&G.mu);
+    Sock s = inet_pton(AF_INET, ip, &a.sin_addr) == 1 ? socket(AF_INET, SOCK_STREAM, 0) : NO_SOCK;
+    if (s != NO_SOCK) {
+#ifdef _WIN32
+        u_long on = 1u;
+        (void)ioctlsocket(s, FIONBIO, &on);
+#else
+        (void)fcntl(s, F_SETFL, O_NONBLOCK);
+#endif
+        (void)connect(s, (struct sockaddr *)&a, sizeof a);
+        struct pollfd p = { .fd = s, .events = POLLOUT };
+        int n = snprintf(q, sizeof q, "GET /%s HTTP/1.1\r\n\r\n", word);
+        if (poll(&p, 1u, 2000) > 0 && send(s, q, n, MSG_NOSIGNAL) == n) {
+            uint64_t until = now_ms() + 2000u;
+            bp_lock(&G.mu);
+            while (G.run == run && !G.heard && now_ms() < until) bp_wait(&G.cond, &G.mu, 200u);
+            bp_unlock(&G.mu);
+        }
+        sock_close(s);
+    }
+    bp_lock(&G.mu);
+    bool heard = G.run == run && G.heard;
+    if (G.run == run) G.word[0] = '\0';
+    bp_unlock(&G.mu);
+    return heard;
+}
+
+// Asks the router over UPnP to pass the port on, keeps asking while the session lasts, and takes it back. When that
+// does not settle it, finds out the public address and tries the port, again and again: it may be forwarded by hand.
 static void router_run(void *arg) {
     uint64_t run = *(uint64_t *)arg;
     free(arg);
-    char lan[64], own[64] = "", wan[64] = "", port[8];
+    char lan[64], own[64] = "", wan[64] = "", out[64] = "", port[8];
     bp_lock(&G.mu);
     memcpy(lan, G.lan, sizeof lan);
     snprintf(port, sizeof port, "%u", G.port);
@@ -488,35 +574,42 @@ static void router_run(void *arg) {
     struct UPNPDev *devs = upnpDiscover(2000, lan[0] ? lan : NULL, NULL, UPNP_LOCAL_PORT_ANY, 0, 2, &err);
     int igd = devs ? UPNP_GetValidIGD(devs, &urls, &data, own, sizeof own, wan, sizeof wan) : 0;
     freeUPNPDevlist(devs);
-    bool open = false;
-    if ((igd == UPNP_CONNECTED_IGD || igd == UPNP_PRIVATEIP_IGD) && alive(run)) {
-        const char *lease = "3600";
-        for (;;) {
+    bool usable = igd == UPNP_CONNECTED_IGD || igd == UPNP_PRIVATEIP_IGD, open = false, known = false;
+    bool shared = usable && is_shared_ip(wan);
+    if (igd == UPNP_CONNECTED_IGD) snprintf(out, sizeof out, "%s", wan);
+    const char *lease = "3600";
+    uint64_t renew = 0u, ask = 0u;
+    while (alive(run)) {
+        if (usable && now_ms() >= renew) {
             err = UPNP_AddPortMapping(urls.controlURL, data.first.servicetype, port, port, own, "Blood Player", "TCP", NULL, lease);
-            if (err == 725) { lease = "0"; continue; }        // it only knows permanent ones
-            if (err == UPNPCOMMAND_SUCCESS && !open) {
+            if (err == 725 && lease[0] != '0') { lease = "0"; continue; }    // it only knows permanent ones
+            renew = now_ms() + 1800u * 1000u;
+            usable = err == UPNPCOMMAND_SUCCESS;
+            if (usable && !open) {
                 open = true;
                 bp_lock(&G.mu);
                 G.mapped = true;
                 bp_unlock(&G.mu);
             }
-            bool shared = is_shared_ip(wan);
-            // Behind a second router the first one's word is worth nothing either.
-            if (shared) set_router(run, 3u, "");
-            else if (igd == UPNP_CONNECTED_IGD && err == UPNPCOMMAND_SUCCESS && wan[0]) set_router(run, 1u, wan);
-            else set_router(run, 2u, igd == UPNP_CONNECTED_IGD ? wan : "");
-            if (err != UPNPCOMMAND_SUCCESS) break;
-            uint64_t again = now_ms() + 1800u * 1000u;
-            bp_lock(&G.mu);
-            while (G.run == run && now_ms() < again) bp_wait(&G.cond, &G.mu, 60000u);
-            bool on = G.run == run;
-            bp_unlock(&G.mu);
-            if (!on) break;
         }
-        if (open) (void)UPNP_DeletePortMapping(urls.controlURL, data.first.servicetype, port, "TCP", NULL);
-    } else {
-        set_router(run, 2u, "");
+        uint32_t rest = 1800u * 1000u;
+        if (shared) set_router(run, 3u, "");
+        else if (igd == UPNP_CONNECTED_IGD && usable && wan[0]) set_router(run, 1u, wan);
+        else {
+            // Behind a second router the first one's word is worth nothing either.
+            if (!(igd == UPNP_CONNECTED_IGD && wan[0]) && now_ms() >= ask && ask_address(run, out, sizeof out)) ask = now_ms() + 1800u * 1000u;
+            if (!known) set_router(run, 0u, out);
+            known = true;
+            bool in = out[0] && knock(run, out);
+            set_router(run, in ? 1u : 2u, out);
+            if (!in) rest = 30u * 1000u;
+        }
+        uint64_t again = now_ms() + rest;
+        bp_lock(&G.mu);
+        while (G.run == run && now_ms() < again) bp_wait(&G.cond, &G.mu, 60000u < rest ? 60000u : rest);
+        bp_unlock(&G.mu);
     }
+    if (open) (void)UPNP_DeletePortMapping(urls.controlURL, data.first.servicetype, port, "TCP", NULL);
     if (igd) FreeUPNPUrls(&urls);
     if (open) {
         bp_lock(&G.mu);
@@ -616,7 +709,7 @@ void bp_share_start(uint64_t port, const uint8_t *code, size_t code_len) {
     G.state = G.router = 0u;
     G.port = (uint32_t)port;
     snprintf(G.code, sizeof G.code, "%.*s", (int)(code_len < sizeof G.code ? code_len : 0u), (const char *)code);
-    G.lan[0] = G.wan[0] = G.why[0] = '\0';
+    G.lan[0] = G.wan[0] = G.why[0] = G.word[0] = '\0';
     free(G.json);
     G.json = NULL;
     memset(G.clients, 0, sizeof G.clients);
@@ -643,7 +736,7 @@ void bp_share_wait(void) {
     bp_unlock(&G.mu);
 }
 
-// out: port 0 opening, 1 open, 2 failed; router 0 asking, 1 open, 2 closed, 3 shared address; how many clients;
+// out: port 0 opening, 1 open, 2 failed; router 0 asking, 1 open, 2 not known to be, 3 shared address; how many clients;
 // then for the current track and the next one: its number, and a bit for each client that is done with it.
 void bp_share_status(uint64_t *out, size_t n) {
     if (n < 7u) return;
