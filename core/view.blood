@@ -129,7 +129,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let vp = v.vp()
     let g = s.geo_in(vp.w, vp.h)
     let root = v.style(ui.Style { bg: .Some(rgb(GROUND)), color: .Some(rgb(WHITE)), font: mono(PT) })
-    v.col("app", ui.Box { w: fixed(vp.w), h: fixed(vp.h), style: root }) { mut v =>
+    v.col("app", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
         if g.show_h > 0.0 {
             v.row("display", ui.Box { h: fixed(g.show_h) }) { mut v =>
                 visualizer(s, mut v, g)
@@ -480,7 +480,9 @@ fn list(s: State, mut v: ui.View<Msg>, g: Geo, p: u64) {
     let max = s.max_scroll(p)
     let over = s.hover_x >= 0.0 && g.tab_at(s.hover_x, s.hover_y) == NONE
     let clip = v.style(ui.Style { clip_children: true, bg: .Some(rgb(GROUND)) })
-    v.stack("list", ui.Box { w: fixed(w), h: fixed(h), style: clip }) { mut v =>
+    // A window being resized is laid out again before it is drawn again, so the list takes what is left
+    // and the actions stay at the bottom.
+    v.stack("list", ui.Box { w: fixed(w), h: .Fill, style: clip }) { mut v =>
         let first = std.f32.floor(top / ROW_H).to_u64()
         let last = std.num.min(std.f32.ceil((top + h) / ROW_H).to_u64(), count)
         let number_w = std.f32.ceil(("${count}".len().to_f32() + 1.0) * PT * CELL)
@@ -662,7 +664,7 @@ fn login(s: State, mut v: ui.View<Msg>, g: Geo, p: u64) {
     let clip = v.style(ui.Style { clip_children: true })
     let h = g.list_h(.Login)
     let gap: f32 = if h < LOGIN_H { 1.0 } else { 4.0 }
-    v.col("login", ui.Box { w: fixed(g.w), h: fixed(h), gap, style: clip, pad: ui.Insets { left: PAD, right: PAD, top: gap, bottom: 0.0 } }) { mut v =>
+    v.col("login", ui.Box { w: fixed(g.w), h: .Fill, gap, style: clip, pad: ui.Insets { left: PAD, right: PAD, top: gap, bottom: 0.0 } }) { mut v =>
         // The names stand beside the fields, so an empty field stays blank.
         let blank = field_style(mut v, GROUND)
         let full = field_style(mut v, WHITE)
@@ -703,7 +705,7 @@ fn stream(s: State, mut v: ui.View<Msg>, g: Geo) {
     let clip = v.style(ui.Style { clip_children: true })
     let h = g.list_h(.Stream)
     let gap: f32 = if h < LOGIN_H { 1.0 } else { 4.0 }
-    v.col("stream", ui.Box { w: fixed(g.w), h: fixed(h), gap, style: clip, pad: ui.Insets { left: PAD, right: PAD, top: gap, bottom: 0.0 } }) { mut v =>
+    v.col("stream", ui.Box { w: fixed(g.w), h: .Fill, gap, style: clip, pad: ui.Insets { left: PAD, right: PAD, top: gap, bottom: 0.0 } }) { mut v =>
         let text = ""
         let color = GREY
         match s.stream.role {

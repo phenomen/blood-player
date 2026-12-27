@@ -568,3 +568,21 @@ test "only a playing title that does not fit scrolls, from its start each time" 
     update(mut s, .Stop)
     assert !s.rolls("a long title", 40.0)
 }
+
+/// Where the actions end after a window drawn at one height is laid out at another, without a new drawing.
+fn foot_after(mut s: State, h: f32) -> f32 {
+    let w = ui.Scene.open<Msg>(1024, 320.0, 320.0)
+    let shell = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    w.input_with(mut s, ui.Input.Resize { width: 320.0, height: h }, draw, { mut s, move m, move c => handle(mut s, move m, mut c); c })
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let at = w.rect_of(ui.Id.root().child("app").child("foot")) ?? ui.Rect.zero()
+    at.y + at.h
+}
+test "the actions stay at the bottom while the window is resized" {
+    let s = demo(50)
+    for panel in [Panel.Tracks, Panel.Servers, Panel.Login, Panel.Albums, Panel.Stream] {
+        s.panes[0].panel = panel
+        for h in [320.0f32, 500.0, 260.0] { assert std.f32.abs(foot_after(mut s, h) - h) < 0.01 }
+    }
+}

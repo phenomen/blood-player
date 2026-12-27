@@ -215,8 +215,10 @@ pub fn main() -> u8 needs { std.sys.Env } {
             if r.open_error_count() > 0 { return 1 }
             Sys.turn(if headless { 0 } else { r.window_handle(ui.app.MAIN) })
             s.now_ms = r.now_ns() / 1000000
-            if r.window(ui.app.MAIN) is .Some(info) { s.w = info.w; s.h = info.h }
-            let changed = take_events(mut s, mut h)
+            // The toolkit only lays the last frame out again after a resize. Rows and scrolling need a new one.
+            let resized = false
+            if r.window(ui.app.MAIN) is .Some(info) { resized = info.w != s.w || info.h != s.h; s.w = info.w; s.h = info.h }
+            let changed = take_events(mut s, mut h) || resized
             s.tick_stream()
             run_cmds(mut s, mut h, if headless { 0 } else { r.window_handle(ui.app.MAIN) })
             if s.animating() || changed || s.viz.bars.len() != player.bar_count(s.w) { feed(mut s, mut h, 48000.0); changed = true }

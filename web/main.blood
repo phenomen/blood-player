@@ -128,7 +128,10 @@ pub fn step_surface(
 ) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
-    if kind == ui.engine.EV_RESIZE { player.update(mut s.model, .Sized { w: a.to_f32() / 16.0, h: b.to_f32() / 16.0 }) }
+    if kind == ui.engine.EV_RESIZE {
+        player.update(mut s.model, .Sized { w: a.to_f32() / 16.0, h: b.to_f32() / 16.0 })
+        s.surface.invalidate()
+    }
     let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, player.draw, on)
     ui.web.write_header(h, mut header)
 }
