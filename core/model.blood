@@ -122,6 +122,8 @@ pub enum Cmd {
     Fetch { id: u64, name: str, url: str }
     /// Puts text on the clipboard.
     Copy { text: str }
+    Song { action: u64, better: bool, json: str }
+    PasteLyrics
 }
 
 pub struct Audio {
@@ -177,6 +179,7 @@ pub struct State {
     pub shuffle: bool = false
     pub loops: Loop = .List
     pub stream: Stream = Stream {}
+    pub song: Song = Song {}
     /// Tracks played before the current one, oldest first. Back follows it when shuffling.
     pub trail: Vec<u64> = []
     /// Random state. The time of each draw is mixed in, so a host without a seed still varies.

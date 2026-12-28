@@ -1,0 +1,173 @@
+/// One desktop draft, independent of the five playlists. Nothing here goes into player.json.
+namespace player
+
+pub struct Song {
+    pub open: bool = false
+    pub credits: bool = false
+    pub better: bool = false
+    pub tags: str = ""
+    pub lyrics: ui.TextField = ui.TextField {}
+    pub bpm: str = "120"
+    pub seconds: str = "30"
+    pub focused: bool = false
+    pub top: u64 = 0
+    pub busy: bool = false
+    pub ready: bool = false
+    pub missing_engine: bool = false
+    pub error: bool = false
+    pub status: str = ""
+    pub wav: str = ""
+}
+
+@derive(std.Json)
+struct SongRequest {
+    style: str
+    lyrics: str
+    duration: u64
+    output_format: str = "wav16"
+}
+
+fn State.can_generate(s: State) -> bool { (std.os.target() is .Linux | .Windows) && !s.web }
+fn State.composing(s: State) -> bool { s.can_generate() && s.song.open && !s.locked() }
+
+// Actions and replies match native/c/song.c. Checking never starts a download.
+fn State.song_job(mut s: State, action: u64, move json: str, move status: str) {
+    s.song.status = status
+    s.song.busy = true
+    s.song.error = false
+    s.cmds.push(.Song { action, better: s.song.better, json })
+}
+
+fn State.open_song(mut s: State) {
+    s.song.open = true
+    s.song.credits = false
+    s.song.focused = false
+    if !s.song.busy && (s.song.wav.is_empty() || !s.song.ready) { s.song_job(0, "", "Checking models...") }
+    s.focus_on = .Some(ui.Id.root().child("app").child("song").child("style").child("tags"))
+}
+
+fn State.song_action(mut s: State) {
+    if s.song.busy { s.song_job(3, "", "Cancelling..."); return }
+    if s.song.missing_engine { s.song_job(0, "", "Checking engine..."); return }
+    if !s.song.ready { s.song_job(1, "", "Starting download..."); return }
+    let tags = s.song.tags.trim()
+    let lyrics = s.song.lyrics.value.trim()
+    let bpm = std.num.parse_u64(s.song.bpm.trim()) ?? 0
+    let duration = std.num.parse_u64(s.song.seconds.trim()) ?? 0
+    s.song.error = true
+    if tags.is_empty() && lyrics.is_empty() { s.song.status = "Enter tags or lyrics."; return }
+    if bpm < 30 || bpm > 300 { s.song.status = "Enter a BPM from 30 to 300."; return }
+    if duration < 10 || duration > 360 { s.song.status = "Length must be 10 to 360 seconds."; return }
+    let style = if tags.is_empty() { "$bpm BPM" } else { "$tags, $bpm BPM" }
+    let request = SongRequest { style, lyrics: if lyrics.is_empty() { "[Instrumental]" } else { lyrics.clone() }, duration }
+    s.song_job(2, std.json.encode(request), "Generating offline...")
+}
+
+pub fn State.on_song(mut s: State, kind: u64, move line: str) {
+    s.song.busy = kind == 0
+    s.song.error = kind >= 4
+    if kind != 0 {
+        s.song.ready = kind == 2 || kind == 3 || kind == 6
+        s.song.missing_engine = kind == 5
+    }
+    if kind == 3 {
+        s.song.wav = line
+        s.song.status = "Saved ${stem(s.song.wav)}.wav"
+        if !s.composing() { s.say("Song saved. See GENERATE.") }
+    } else {
+        s.song.status = line
+        if s.song.error && !s.composing() { s.say(s.song.status.clone()) }
+    }
+}
+
+fn Song.follow(mut a: Song, w: f32, h: f32) {
+    let rows = lyric_rows(a.lyrics.value, w)
+    let i = lyric_row(rows, a.lyrics.selection.caret)
+    let count = lyric_count(h)
+    a.top = std.num.clamp(a.top, (i + 1).saturating_sub(count), std.num.min(i, rows.len().saturating_sub(count)))
+}
+
+pub fn State.paste_lyrics(mut s: State, text: str) {
+    if !s.composing() { return }
+    if text.len() + s.song.lyrics.value.len() > 65536 {
+        s.song.status = "Lyrics are too long to paste."
+        s.song.error = true
+        return
+    }
+    let h = s.geo().list_h(.Tracks) - SONG_FIELDS_H
+    s.song.lyrics.insert_lines(text)
+    s.song.follow(s.w - PAD * 2.0 - SONG_LABEL, h)
+}
+
+fn State.edit_lyrics(mut s: State, e: ui.InputEvent) {
+    let w = e.rect.w
+    let h = e.rect.h
+    match e.kind {
+        .Focus => { s.song.focused = true; return }
+        .Blur => { s.song.focused = false; s.song.lyrics.blur(); return }
+        .Wheel { dy, .. } => {
+            let last = lyric_rows(s.song.lyrics.value, w).len().saturating_sub(lyric_count(h))
+            s.song.top = std.f32.clamp(s.song.top.to_f32() + std.f32.round(dy / LYRIC_LINE), 0.0, last.to_f32()).to_u64()
+            return
+        }
+        .Down { .. } | .Move => {
+            let rows = lyric_rows(s.song.lyrics.value, w)
+            let y = (e.y - 3.0) / LYRIC_LINE + s.song.top.to_f32()
+            let row = rows[std.f32.clamp(y, 0.0, (rows.len() - 1).to_f32()).to_u64()]
+            let at = lyric_hit(s.song.lyrics.value, row, e.x)
+            if e.kind is .Move { s.song.lyrics.drag(at) }
+            else { s.song.lyrics.press(at, e.x, e.mods.shift, e.time_ns) }
+        }
+        .Up { .. } | .Cancel => { s.song.lyrics.release(); return }
+        .Text { text } => { let _ = s.song.lyrics.commit(text, e.time_ns) }
+        .Key { key, .. } => {
+            if key is .Enter { s.song.lyrics.insert_lines("\n") }
+            else if key is .Space { let _ = s.song.lyrics.commit(" ", e.time_ns) }
+            else if key is .Up | .Down {
+                let rows = lyric_rows(s.song.lyrics.value, w)
+                let sel = s.song.lyrics.selection
+                let i = lyric_row(rows, sel.caret)
+                let x = lyric_x(s.song.lyrics.value, rows[i], sel.caret)
+                let to = if key is .Up { i.saturating_sub(1) } else { std.num.min(rows.len() - 1, i + 1) }
+                let at = lyric_hit(s.song.lyrics.value, rows[to], x)
+                s.song.lyrics.select(if e.mods.shift { sel.anchor } else { at }, at)
+            } else { s.lyric_key(ui.edit_key(key, e.mods), e.time_ns, w) }
+        }
+        _ => return
+    }
+    s.song.follow(w, h)
+}
+
+fn State.lyric_key(mut s: State, key: ui.EditKey, ns: u64, w: f32) {
+    let sel = s.song.lyrics.selection
+    match key {
+        .SelectAll => s.song.lyrics.select_all()
+        .Paste => s.cmds.push(.PasteLyrics)
+        .Copy | .Cut => if !sel.empty() {
+            s.cmds.push(.Copy { text: s.song.lyrics.selected() })
+            if key is .Cut { let _ = s.song.lyrics.cut() }
+        }
+        .Undo | .Redo => {
+            let _ = s.song.lyrics.apply_change(ui.FieldChange { selection: sel, operation: if key is .Undo { .Undo } else { .Redo } })
+        }
+        .Move { unit, right, extend } => {
+            let text = s.song.lyrics.value
+            let at = ui.edit_step(text, 0, text.len(), sel.caret, right, unit)
+            if unit is .Line {
+                let rows = lyric_rows(text, w)
+                let row = rows[lyric_row(rows, sel.caret)]
+                at = if right { row.end } else { row.start }
+            } else if !extend && !sel.empty() { at = if right { sel.end() } else { sel.start() } }
+            s.song.lyrics.select(if extend { sel.anchor } else { at }, at)
+        }
+        .Delete { unit, right } => {
+            if sel.empty() && unit is .Word {
+                let text = s.song.lyrics.value
+                let at = ui.edit_step(text, 0, text.len(), sel.caret, right, unit)
+                s.song.lyrics.select(sel.caret, at)
+            }
+            let _ = s.song.lyrics.apply_change(ui.FieldChange { selection: s.song.lyrics.selection, operation: if right { .ForwardDelete } else { .Backspace }, time_ns: ns })
+        }
+        .Pass => {}
+    }
+}

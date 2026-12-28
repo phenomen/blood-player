@@ -35,7 +35,46 @@ to connected clients, wherever they are.
 | R | order or shuffle |
 | L | loop the playlist, loop one track, or no loop |
 | Ctrl+O, Ctrl+Shift+O | open files, open a folder |
+| Ctrl+G | generate a song (desktop) |
 | Escape | back |
+
+## Generate a song
+
+Open **GENERATE** beside the five playlist tabs on Linux or Windows. Keep the native
+[`yue-synth`](https://github.com/ServeurpersoCom/yue2.cpp) executable next to the player. On Windows, use the
+release ZIP for generation. The standalone player EXE needs the helper separately.
+
+1. Pick **FASTER** (the default) or **BETTER**. The tab checks local files and shows the remaining download size.
+   Press **DOWNLOAD** to get the missing files from Hugging Face. Switching models alone never starts a download.
+2. Enter comma-separated style tags and lyrics. You can paste multiple lines with section labels such as
+   `[Verse]` and `[Chorus]`. Leave lyrics blank to request an instrumental.
+3. Set the tempo (30–300 BPM) and length (10–360 seconds). BPM is guidance in the style prompt.
+   Length caps the audio token budget, so the song can end sooner.
+4. Press **GENERATE**. You can return to the playlists during a job or press **CANCEL** to stop it.
+   The player saves a WAV under `~/Music/Blood Player` on Linux or in **Music → Blood Player** on Windows.
+   **COPY PATH** copies its location. Only **ADD TO A** (or another selected list) adds it to a playlist.
+
+| Choice | Model | First download including decoder | Model weights |
+| --- | --- | --- | --- |
+| Faster | [YuE2 3B Q6_K](https://huggingface.co/Serveurperso/YuE2-GGUF) | 3.47 GB | [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) |
+| Better | [YuE2-RS-FTW 4.6B v2 Q8_0](https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B_v2) | 5.41 GB | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) |
+
+The two models share the 530 MB YuE2 decoder (CC BY-NC 4.0). Files are checked against pinned SHA-256 hashes and kept in
+`$XDG_DATA_HOME/blood-player/models` (normally `~/.local/share/blood-player/models`) or
+`%LOCALAPPDATA%\Blood Player\Models`. You can copy those files to the same folder on an offline machine.
+See the linked model cards for their terms.
+
+Generation runs locally without a server or internet connection. The player removes temporary request and replay
+files after the job and keeps the draft in memory until exit. The browser build has no generator.
+
+### Generator credits
+
+> Based on Ruach Studio by Viktor Zhuromskyy · https://github.com/igrbible/Ruach_Studio · GNU AGPL v3 or later
+
+The model choices and request format draw on Ruach Studio and Stanislav Khromov’s
+[YuE2 in Blood](https://github.com/khromov/yue2-web/blob/main/blood/README.md).
+Blood Player runs [ServeurpersoCom’s yue2.cpp](https://github.com/ServeurpersoCom/yue2.cpp) locally.
+Open **Generate → Credits** or see [credits and model sources](CREDITS.md) for details.
 
 ## Stream to clients
 
@@ -76,15 +115,22 @@ and the player goes on to the next track. A Jellyfin server converts what the pl
 ## Build
 
 Needs Linux with Blood 0.0.24 in `~/.blood`, Clang 19 or newer (the web build needs LLVM 21 or newer), and the
-development files for wayland, xkbcommon, xcb, freetype, harfbuzz, fontconfig, dbus and libcurl.
+development files for wayland, xkbcommon, xcb, freetype, harfbuzz, fontconfig, dbus, libcurl and OpenSSL.
 
 ```sh
 tools/setup.sh            # wgpu-native and lld into .deps; add "windows" to cross-build for Windows
 tools/build-linux.sh      # dist/linux/blood-player, keep libwgpu_native.so beside it
+tools/build-synth.sh -DGGML_VULKAN=ON  # optional desktop helper, built on the target OS
 tools/build-windows.sh    # dist/windows/blood-player.exe
 tools/build-web.sh        # dist/web, serve it with any static file server
 blood test core
 ```
+
+The helper build uses Git, CMake and a C++17 compiler. For Vulkan, install the Vulkan SDK (including
+`glslc` and SPIR-V headers). Run the helper script on Linux or in Git Bash on Windows with Visual Studio
+C++ Build Tools. It puts the executable and notices in `dist/linux` or `dist/windows`. It fetches pinned
+yue2.cpp and ggml sources into `.deps` and builds only the CLI. Models are downloaded separately from **GENERATE**.
+A CPU-only build uses `tools/build-synth.sh -DGGML_VULKAN=OFF` and can be very slow.
 
 Pushing a version tag, such as `git tag v0.2.0 && git push origin v0.2.0`, makes GitHub Actions build all three and
 publish them as a release ([release.yml](.github/workflows/release.yml)). Other pushes build nothing.
@@ -114,4 +160,4 @@ readable only by your user account.
 - Hosting works over IPv4 only, with up to 64 clients.
 - Playlist rows are painted, so screen readers do not read them. Buttons and fields are exposed.
 
-Third-party parts: miniaudio and stb_vorbis (public domain), miniupnpc (BSD-3-Clause), Geist Mono (OFL), wgpu-native (MIT/Apache-2.0).
+See [third-party credits](CREDITS.md). Each archive includes `CREDITS.txt`, also available alongside the standalone Windows EXE.

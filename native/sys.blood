@@ -35,6 +35,9 @@ extern service Sys {
     fn save(path: [u8], data: [u8]) -> u64 = "bp_save_private";
     /// 0 for the regular weight, 1 for the bold one.
     fn font(bold: u64, mut out: [u8]) -> u64 = "bp_font_path";
+    fn song_start(action: u64, better: u64, json: [u8]) = "bp_song_start";
+    fn song_poll(mut meta: [u64], mut out: [u8]) -> u64 = "bp_song_poll";
+    fn song_close() = "bp_song_close";
     fn random() -> u64 = "bp_random";
     fn drop_len() -> u64 = "blood_ui_drop_len";
     fn drop_take(mut out: [u8]) -> u64 = "blood_ui_drop_take";

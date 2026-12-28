@@ -9,8 +9,9 @@ struct Host {
     samples: Vec<f32> = []
 }
 
-/// Carries out what the player asked for.
-fn run_cmds(mut s: player.State, mut h: Host, window: u64) needs { Sys, ui.WindowHost } {
+/// Carries out what the player asked for. Returns whether a clipboard operation changed the view.
+fn run_cmds(mut s: player.State, mut h: Host, window: u64) -> bool needs { Sys, ui.WindowHost } {
+    let changed = false
     let list = std.mem.take(mut s.cmds)
     for c in list {
         match c {
@@ -30,10 +31,17 @@ fn run_cmds(mut s: player.State, mut h: Host, window: u64) needs { Sys, ui.Windo
                 Sys.share_air(gen, std.bytes.of_str(source(src, headers)), dur_ms, next_gen, std.bytes.of_str(source(next, next_headers)), next_ms, std.bytes.of_str(state))
             }
             .Fetch { id, name, url } => Sys.fetch(id, std.bytes.of_str(name), std.bytes.of_str(url))
-            .Copy { text } => if !ui.engine.host_clipboard_write(window, text) { s.say("Could not reach the clipboard.") }
+            .Copy { text } => if !ui.engine.host_clipboard_write(window, text) { s.say("Could not reach the clipboard."); changed = true }
+            .Song { action, better, json } => Sys.song_start(action, if better { 1 } else { 0 }, std.bytes.of_str(json))
+            .PasteLyrics => {
+                if ui.engine.host_clipboard_read(window) is .Some(t) { s.paste_lyrics(t) }
+                else { s.say("Could not read the clipboard.") }
+                changed = true
+            }
             .Save => if h.dirty_at == 0 { h.dirty_at = s.now_ms + 1 }
         }
     }
+    changed
 }
 /// The engine takes an address and its header lines as one text. Paths go alone.
 fn source(src: str, headers: str) -> str {
@@ -60,6 +68,15 @@ fn take_events(mut s: player.State, mut h: Host) -> bool needs { Sys } {
     if s.on_audio(a) { changed = true }
 
     let m: [u64; 5] = [0; 5]
+    if s.song.busy {
+        let b: [u8; 4096] = [0; 4096]
+        let n = Sys.song_poll(mut m, mut b)
+        if n > 0 {
+            let line = std.text.from_utf8_slice(b[0..n]) catch { std.Malformed { .. } => "" }
+            s.on_song(m[0], line)
+            changed = true
+        }
+    }
     while Sys.http_peek(mut m) != 0 {
         let b = zeros(m[2])
         let n = Sys.http_take(mut b)
@@ -220,7 +237,7 @@ pub fn main() -> u8 needs { std.sys.Env } {
             if r.window(ui.app.MAIN) is .Some(info) { resized = info.w != s.w || info.h != s.h; s.w = info.w; s.h = info.h }
             let changed = take_events(mut s, mut h) || resized
             s.tick_stream()
-            run_cmds(mut s, mut h, if headless { 0 } else { r.window_handle(ui.app.MAIN) })
+            if run_cmds(mut s, mut h, if headless { 0 } else { r.window_handle(ui.app.MAIN) }) { changed = true }
             if s.animating() || changed || s.viz.bars.len() != player.bar_count(s.w) { feed(mut s, mut h, 48000.0); changed = true }
             if s.animating() || changed { r.invalidate(ui.app.MAIN) }
             if h.dirty_at != 0 && s.now_ms > h.dirty_at + SAVE_AFTER_MS { save(s, mut h) }
@@ -228,6 +245,7 @@ pub fn main() -> u8 needs { std.sys.Env } {
         if h.dirty_at != 0 { save(s, mut h) }
         // Also takes back what the router was asked for.
         Sys.share_stop()
+        Sys.song_close()
         Sys.share_wait()
         0
     }

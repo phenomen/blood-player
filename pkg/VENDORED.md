@@ -11,6 +11,7 @@ Changes from upstream:
 
 | File | Change |
 | --- | --- |
+| `ui/field/field.blood` | Preserve line breaks in the desktop lyrics editor |
 | `ui/drop.h`, `ui/drop.c` | New: file drops and dialog results, handed to the player as paths |
 | `ui/linux/wayland_linux.c` | Accepts file drags and reports hover |
 | `ui/linux/text_linux.c` | Finds an installed font for scripts the first two lack, and shapes each stretch in its own direction |

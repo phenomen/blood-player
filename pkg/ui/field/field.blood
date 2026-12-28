@@ -221,6 +221,14 @@ fn field_edit(mut f: TextField, lo: u64, hi: u64, text: str, kind: FieldEdit, ns
     .Changed
 }
 
+/// Insert text for a caller-painted multiline editor with the same selection and undo stack.
+pub fn TextField.insert_lines(mut f: TextField, text: str) {
+    if text.is_empty() { return }
+    let clean = text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ")
+    let s = f.selection
+    let _ = field_edit(mut f, s.start(), s.end(), clean, .Separate, 0)
+}
+
 /// A paste is a single undo step, even if it contains only one character.
 /// An empty or rejected clipboard must never erase the selection.
 pub fn TextField.paste(mut f: TextField, text: str) -> FieldAction {

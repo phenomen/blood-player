@@ -14,3 +14,4 @@ cp pkg/ui/web/js/abi.js pkg/ui/web/js/trap.js pkg/ui/web/js/host.js pkg/ui/web/j
 cp web/www/* dist/web/
 cp assets/GeistMono-Regular.woff2 assets/GeistMono-Bold.woff2 dist/web/
 ls -l dist/web/surface.wasm
+tools/credits.sh web

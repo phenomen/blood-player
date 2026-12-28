@@ -68,6 +68,8 @@ bool bp_file_move(const char *from, const char *to);         // over what is the
 FILE *bp_file_create(const char *path);                      // to write, with its folders, for this user alone
 uint64_t bp_cache_dir(uint8_t *out, size_t cap);
 uint64_t bp_random(void);
+bool bp_song_paths(char *engine, char *models, char *songs, size_t cap);
+bool bp_synth(char *engine, char *model, char *vae, char *request, char *wav, atomic_bool *cancel);
 void bp_nap(uint32_t ms);
 
 // ---- one HTTP exchange, implemented per platform ----

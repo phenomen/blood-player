@@ -425,3 +425,50 @@ uint64_t bp_random(void) {
     if (BCryptGenRandom(NULL, (PUCHAR)&v, sizeof v, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) v = GetTickCount64() * 2654435761u ^ GetCurrentProcessId();
     return v;
 }
+
+bool bp_song_paths(char *engine, char *models, char *songs, size_t cap) {
+    wchar_t module[4096];
+    DWORD n = GetModuleFileNameW(NULL, module, 4096);
+    if (!n || n >= 4096) return false;
+    wchar_t *file = wcsrchr(module, L'\\');
+    if (!file) return false;
+    *file = 0;
+    char *dir = utf8(module);
+    int k = dir ? snprintf(engine, cap, "%s\\yue-synth.exe", dir) : -1;
+    free(dir);
+    if (k < 0 || (size_t)k >= cap) return false;
+    uint64_t len = folder_of(&FOLDERID_LocalAppData, (uint8_t *)models, cap);
+    if (!len || len + sizeof "\\Models" > cap) return false;
+    strcpy(models + len, "\\Models");
+    return folder_of(&FOLDERID_Music, (uint8_t *)songs, cap) != 0;
+}
+
+bool bp_synth(char *engine, char *model, char *vae, char *request, char *wav, atomic_bool *cancel) {
+    // All arguments are absolute file paths made here. Windows file names cannot contain quotes.
+    char args[5 * 4096 + 128];
+    snprintf(args, sizeof args, "\"%s\" --model \"%s\" --vae \"%s\" --request \"%s\" --out \"%s\"", engine, model, vae, request, wav);
+    wchar_t *exe = wide(engine, -1), *line = wide(args, -1);
+    STARTUPINFOW si = { .cb = sizeof si };
+    PROCESS_INFORMATION pi = { 0 };
+    // Limit ggml's working-directory search for optional backends to the installation.
+    wchar_t *dir = exe ? _wcsdup(exe) : NULL;
+    wchar_t *last = dir ? wcsrchr(dir, L'\\') : NULL;
+    if (last) last[1] = 0;
+    bool ok = last && line && CreateProcessW(exe, line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, dir, &si, &pi);
+    free(dir);
+    free(exe);
+    free(line);
+    if (!ok) return false;
+    CloseHandle(pi.hThread);
+    while (WaitForSingleObject(pi.hProcess, 100) == WAIT_TIMEOUT) {
+        if (atomic_load(cancel)) {
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, INFINITE);
+            break;
+        }
+    }
+    DWORD code;
+    ok = GetExitCodeProcess(pi.hProcess, &code) && !code;
+    CloseHandle(pi.hProcess);
+    return ok;
+}
