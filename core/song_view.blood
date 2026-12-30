@@ -1,0 +1,181 @@
+namespace player
+
+const SONG_TAB_W: f32 = 68.0
+const SONG_LABEL: f32 = 50.0
+// Three 22 pt rows, status and five 4 pt gaps. The lyrics take the remaining height.
+const SONG_FIELDS_H: f32 = 102.0
+const LYRIC_LINE: f32 = 16.0
+
+fn song_tab(s: State, mut v: ui.View<Msg>) {
+    let active = s.composing()
+    let style = v.style(ui.Style { border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(rgb(GREY)) })
+    v.stack("generate", ui.Box { w: fixed(SONG_TAB_W), h: fixed(TAB_H), style }) { mut v =>
+        let w = SONG_TAB_W - 14.0
+        quad(mut v, 6.0, TAB_H - (if active { 4.0 } else { 3.0 }), w, if active { 2.0 } else { 1.0 }, if active { RED } else { LINE })
+        write(mut v, "GENERATE", 6.0, 0.0, w, TAB_H - 4.0, PT, if s.song.busy { RED_INK } else if active { WHITE } else { GREY }, .Left)
+    }
+    v.on_click(Msg.Tap { then: [Msg.Generate] })
+    v.on_key(.Enter, ui.Mods {}, .Generate)
+    v.on_key(.Space, ui.Mods {}, .Generate)
+    v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "Generate song")
+}
+
+fn song_credits(mut v: ui.View<Msg>) {
+    v.col("credits", ui.Box { h: .Fill, pad: ui.Insets { left: PAD, right: 4.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+        label(mut v, "origin", "Based on Ruach Studio by", .Fill, 16.0, WHITE)
+        label(mut v, "author", "Viktor Zhuromskyy ·", .Fill, 16.0, WHITE)
+        label(mut v, "url", "https://github.com/igrbible/Ruach_Studio", .Fill, 16.0, WHITE)
+        label(mut v, "terms", "· GNU AGPL v3 or later", .Fill, 16.0, WHITE)
+        label(mut v, "port", "YuE2 in Blood by Stanislav Khromov", .Fill, 16.0, GREY)
+        label(mut v, "engine", "yue2.cpp and ggml · MIT", .Fill, 16.0, GREY)
+        label(mut v, "base", "3B + VAE · m-a-p · CC BY-NC 4.0", .Fill, 16.0, GREY)
+        label(mut v, "ftw", "4.6B v2 · goldhub · CC BY-NC-SA 4.0", .Fill, 16.0, GREY)
+    }
+    v.row("foot", ui.Box { h: fixed(FOOT_H), align: .Center }) { mut v =>
+        v.space()
+        word(mut v, "back", "BACK", GREY, .Escape)
+    }
+}
+
+fn song_form(s: State, mut v: ui.View<Msg>, g: Geo) {
+    if s.song.credits { song_credits(mut v); return }
+    let a = s.song
+    let w = g.w - PAD * 2.0
+    let h = g.list_h(.Tracks) - SONG_FIELDS_H
+    let row = ui.Box { w: fixed(w), h: fixed(22.0), align: .Center }
+    let full = field_style(mut v, WHITE)
+    let hint = field_style(mut v, GREY)
+    let blank = field_style(mut v, GROUND)
+    v.col("song", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets { left: PAD, right: PAD, top: 4.0, bottom: 0.0 } }) { mut v =>
+        v.row("model", row) { mut v =>
+            label(mut v, "name", "Model", fixed(SONG_LABEL), 16.0, GREY)
+            for better in [false, true] {
+                let title = if better { "BETTER" } else { "FASTER" }
+                let selected = a.better == better
+                if a.busy {
+                    label(mut v, title, " $title", fixed(word_w(title)), 16.0, if selected { RED_INK } else { LINE })
+                } else {
+                    word(mut v, title, title, if selected { RED_INK } else { WHITE }, Msg.SongModel { better })
+                    v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, title)
+                }
+            }
+            v.space()
+            label(mut v, "size", if a.better { "4.6B" } else { "3B" }, fixed(40.0), 16.0, GREY)
+            word(mut v, "credits", "CREDITS", GREY, .SongCredits)
+        }
+        v.row("style", row) { mut v =>
+            label(mut v, "name", "Tags", fixed(SONG_LABEL), 16.0, GREY)
+            v.field("tags", "Indie folk, acoustic guitar", a.tags, ui.FieldSpec { h: fixed(22.0), font: .Some(mono(PT)), style: if a.tags.is_empty() { hint } else { full } }) { move text => Msg.Tags { text } }
+        }
+        v.row("words", ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
+            label(mut v, "name", "Lyrics", fixed(SONG_LABEL), 22.0, GREY)
+            lyrics_box(a, mut v, w - SONG_LABEL, h)
+        }
+        v.row("timing", row) { mut v =>
+            label(mut v, "tempo", "BPM", fixed(SONG_LABEL), 16.0, GREY)
+            v.field("bpm", "Tempo in BPM", a.bpm, ui.FieldSpec { w: fixed(48.0), h: fixed(22.0), font: .Some(mono(PT)), style: if a.bpm.is_empty() { blank } else { full } }) { move text => Msg.Bpm { text } }
+            label(mut v, "length", "   Length", fixed(68.0), 16.0, GREY)
+            v.field("seconds", "Length in seconds", a.seconds, ui.FieldSpec { w: fixed(48.0), h: fixed(22.0), font: .Some(mono(PT)), style: if a.seconds.is_empty() { blank } else { full } }) { move text => Msg.Seconds { text } }
+            label(mut v, "unit", " sec", fixed(32.0), 16.0, GREY)
+        }
+        label(mut v, "status", fit(a.status, cells(w, PT)), fixed(w), 16.0, if a.error { RED_INK } else { GREY })
+    }
+    let line = v.style(ui.Style { bg: .Some(rgb(RULE)) })
+    v.rect("line", ui.Box { h: fixed(1.0), style: line })
+    v.row("foot", ui.Box { h: fixed(FOOT_H - 1.0), align: .Center, pad: ui.Insets { left: 2.0, right: 2.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+        if a.busy { word(mut v, "cancel", "CANCEL", WHITE, .SongAction) }
+        else {
+            let action = if a.missing_engine { "RECHECK" } else if a.ready { "GENERATE" } else { "DOWNLOAD" }
+            stamp(mut v, "action", action, .SongAction)
+            if !a.wav.is_empty() {
+                word(mut v, "add", "ADD TO ${pane_name(s.focus)}", WHITE, .SongAdd)
+                word(mut v, "copy", "COPY PATH", WHITE, .SongCopy)
+            }
+        }
+        v.space()
+        word(mut v, "back", "BACK", GREY, .Escape)
+    }
+}
+
+// Wrap at grapheme boundaries. Drawing, pointer hits and vertical arrows use the same rows.
+@derive(Copy)
+struct LyricRow { start: u64, end: u64 }
+
+fn lyric_rows(text: str, w: f32) -> Vec<LyricRow> {
+    let limit = std.num.max(1, cells(w - 14.0, PT))
+    let rows: Vec<LyricRow> = []
+    let start: u64 = 0
+    let at: u64 = 0
+    let used: u64 = 0
+    while at < text.len() {
+        let next = text.next_grapheme(at)
+        let width = std.text.str_width(text[at..next])
+        if text.byte(at) == '\n' {
+            rows.push(LyricRow { start, end: at })
+            start = next
+            used = 0
+        } else {
+            if used + width > limit && at > start {
+                rows.push(LyricRow { start, end: at })
+                start = at
+                used = 0
+            }
+            used += width
+        }
+        at = next
+    }
+    rows.push(LyricRow { start, end: at })
+    rows
+}
+fn lyric_row(rows: Vec<LyricRow>, at: u64) -> u64 {
+    for i in 1..rows.len() { if rows[i].start > at { return i - 1 } }
+    rows.len() - 1
+}
+fn lyric_x(text: str, row: LyricRow, at: u64) -> f32 {
+    6.0 + std.text.str_width(text[row.start..std.num.clamp(at, row.start, row.end)]).to_f32() * PT * CELL
+}
+fn lyric_hit(text: str, row: LyricRow, x: f32) -> u64 {
+    let at = row.start
+    while at < row.end {
+        let next = text.next_grapheme(at)
+        if (lyric_x(text, row, at) + lyric_x(text, row, next)) * 0.5 > x { break }
+        at = next
+    }
+    at
+}
+fn lyric_count(h: f32) -> u64 { std.f32.max(1.0, (h - 6.0) / LYRIC_LINE).to_u64() }
+
+fn lyrics_box(a: Song, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let style = v.style(ui.Style { clip_children: true, border_w: 1.0, border: .Some(rgb(if a.focused { RED } else { LINE })), hover_border: .Some(rgb(if a.focused { RED } else { GREY })) })
+    v.stack("lyrics", ui.Box { w: fixed(w), h: fixed(h), style }) { mut v =>
+        let text = a.lyrics.value
+        let rows = lyric_rows(text, w)
+        let count = lyric_count(h)
+        let top = std.num.min(a.top, rows.len().saturating_sub(count))
+        let sel = a.lyrics.selection
+        let caret = lyric_row(rows, sel.caret)
+        if text.is_empty() { write(mut v, "Blank for instrumental", 6.0, 3.0, w - 12.0, LYRIC_LINE, PT, GREY, .Left) }
+        for i in top..std.num.min(rows.len(), top + count) {
+            let row = rows[i]
+            let y = 3.0 + (i - top).to_f32() * LYRIC_LINE
+            let x = lyric_x(text, row, sel.start())
+            let end = lyric_x(text, row, sel.end())
+            if end > x { quad(mut v, x, y, end - x, LYRIC_LINE, RED) }
+            write(mut v, text[row.start..row.end], 6.0, y, w - 10.0, LYRIC_LINE, PT, WHITE, .Left)
+            if a.focused && caret == i { quad(mut v, lyric_x(text, row, sel.caret), y, 1.0, LYRIC_LINE, RED_INK) }
+        }
+        if rows.len() > count {
+            let unit = (h - 4.0) / rows.len().to_f32()
+            quad(mut v, w - 4.0, 2.0 + top.to_f32() * unit, 2.0, count.to_f32() * unit, GREY)
+        }
+    }
+    v.describe(0, "Lyrics, blank for instrumental")
+    v.on_input { move e =>
+        match e.kind {
+            .Key { key: .Tab | .Escape, .. } => .Pass
+            .Down { .. } | .Focus | .Blur | .Text { .. } | .Key { .. } | .Wheel { .. } => .Send(Msg.Lyrics { event: e })
+            .Move | .Up { .. } | .Cancel => if a.lyrics.pointer.down { .Send(Msg.Lyrics { event: e }) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}

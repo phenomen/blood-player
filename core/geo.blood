@@ -40,7 +40,7 @@ fn State.geo_in(s: State, w: f32, h: f32) -> Geo {
     let g = Geo.of(w, h)
     // Keep the form or at least one complete row usable in short windows.
     let panel = s.page(s.focus)
-    let needed = if s.locked() { CLIENT_H } else if panel is .Login | .Stream { LOGIN_H } else { ROW_H }
+    let needed = if s.composing() { 128.0 } else if s.locked() { CLIENT_H } else if panel is .Login | .Stream { LOGIN_H } else { ROW_H }
     if g.list_h(panel) < needed {
         g.show_h = 0.0
         g.tab_y = if h - FOOT_H - TAB_H - BAR_H >= needed { BAR_H } else { 0.0 }

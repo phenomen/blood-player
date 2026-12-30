@@ -13,3 +13,4 @@ if grep -q "native window host unavailable" dist/linux/blood-player; then
     exit 1
 fi
 cp -u .deps/wgpu-native/lib/libwgpu_native.so dist/linux/
+tools/credits.sh linux

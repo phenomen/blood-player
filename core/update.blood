@@ -53,6 +53,16 @@ pub enum Msg {
     Join
     Leave
     CopyAddress
+    Generate
+    SongAction
+    SongCredits
+    SongModel { better: bool }
+    SongAdd
+    SongCopy
+    Tags { text: str }
+    Bpm { text: str }
+    Seconds { text: str }
+    Lyrics { event: ui.InputEvent }
     /// Nothing but a turn of the loop.
     Tick
     Sized { w: f32, h: f32 }
@@ -119,7 +129,7 @@ pub fn update(mut s: State, move m: Msg) {
         .DragCancel => { s.scrolling = NONE; s.drag = .None }
         .Wheel { pane, dy } => s.scroll_by(pane, dy)
         .ScrollTo { pane, ratio } => { s.scrolling = pane; s.scroll_ratio(pane, ratio) }
-        .Focus { pane } => s.focus = pane
+        .Focus { pane } => { s.song.open = false; s.focus = pane }
         .Step { by } => s.step(by)
         .Reorder { by } => s.reorder(by)
         .Enter => s.enter()
@@ -137,7 +147,13 @@ pub fn update(mut s: State, move m: Msg) {
             if s.servers.is_empty() { s.focus_on = .Some(login_field("r1", "url")) }
         }
         .Back { pane } => s.back(pane)
-        .Escape => { s.drag = .None; s.play.scrub = .None; s.back(s.focus) }
+        .Escape => {
+            s.drag = .None
+            s.play.scrub = .None
+            if s.composing() && s.song.credits { s.song.credits = false }
+            else if s.song.open { s.song.open = false }
+            else { s.back(s.focus) }
+        }
         .AddServer { pane } => { s.panes[pane].panel = .Login; s.panes[pane].error = ""; s.focus_on = .Some(login_field("r1", "url")) }
         .PickServer { pane, ix } => s.open_server(pane, ix)
         .Forget { ix } => { if ix < s.servers.len() { s.forget(ix) } }
@@ -158,6 +174,23 @@ pub fn update(mut s: State, move m: Msg) {
         .Join => s.join()
         .Leave => s.leave("")
         .CopyAddress => s.copy_address()
+        .Generate => if s.can_generate() { s.open_song() }
+        .SongModel { better } => if s.composing() && !s.song.busy && s.song.better != better {
+            s.song.better = better
+            s.song.ready = false
+            s.song_job(0, "", "Checking models...")
+        }
+        .SongAction => if s.composing() { s.song_action() }
+        .SongCredits => if s.composing() { s.song.credits = true; s.song.focused = false }
+        .SongAdd => if s.composing() && !s.song.wav.is_empty() {
+            s.song.open = false
+            s.add_files(s.focus, [s.song.wav.clone()], [])
+        }
+        .SongCopy => if s.composing() && !s.song.wav.is_empty() { s.cmds.push(.Copy { text: s.song.wav.clone() }) }
+        .Tags { text } => s.song.tags = text
+        .Bpm { text } => s.song.bpm = text
+        .Seconds { text } => s.song.seconds = text
+        .Lyrics { event } => if s.can_generate() { s.edit_lyrics(event) }
         .Tick => {}
         .Sized { w, h } => { s.w = w; s.h = h }
     }

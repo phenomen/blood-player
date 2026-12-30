@@ -139,8 +139,11 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         }
         if g.tab_y > 0.0 { transport(s, mut v, g) }
         tabs(s, mut v, g)
-        pane(s, mut v, g, s.focus)
-        foot(s, mut v, s.focus)
+        if s.composing() { song_form(s, mut v, g) }
+        else {
+            pane(s, mut v, g, s.focus)
+            foot(s, mut v, s.focus)
+        }
     }
     keys(s, mut v)
 }
@@ -368,7 +371,7 @@ fn tabs(s: State, mut v: ui.View<Msg>, g: Geo) {
         else if s.drag is .Some(d) && d.live { g.tab_at(d.x, d.y) } else { NONE }
     v.row("tabs", ui.Box { h: fixed(TAB_H), align: .Center }) { mut v =>
         for p in 0..PANES {
-            let here = s.focus == p && !off
+            let here = s.focus == p && !off && !s.composing()
             let playing = s.play.gen != 0 && s.play.pane == p
             let rest = if off { LINE } else { GREY }
             let style = v.style(ui.Style {
@@ -387,10 +390,15 @@ fn tabs(s: State, mut v: ui.View<Msg>, g: Geo) {
             v.on_key(.Space, ui.Mods {}, Msg.Focus { pane: p })
             v.describe(if here { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "List ${pane_name(p)}")
         }
-        let rest = g.w - TAB_W * PANES.to_f32()
+        let show = s.can_generate() && !off
+        let rest = g.w - TAB_W * PANES.to_f32() - (if show { SONG_TAB_W } else { 0.0 })
         v.stack("about", ui.Box { w: fixed(rest), h: fixed(TAB_H) }) { mut v =>
-            write(mut v, fit(about(s, s.focus), cells(rest - PAD * 2.0, PT)), PAD, 0.0, rest - PAD * 2.0, TAB_H - 4.0, PT, GREY, .Right)
+            let w = rest - (if show { 4.0 } else { PAD * 2.0 })
+            if !s.composing() && w >= 27.0 {
+                write(mut v, fit(about(s, s.focus), cells(w, PT)), if show { 2.0 } else { PAD }, 0.0, w, TAB_H - 4.0, PT, GREY, .Right)
+            }
         }
+        if show { song_tab(s, mut v) }
     }
 }
 
@@ -766,6 +774,8 @@ fn keys(s: State, mut v: ui.View<Msg>) {
     let none = ui.Mods {}
     let ctrl = ui.Mods { cmd: true }
     if s.locked() { louder(mut v); return }
+    if s.composing() { v.key(.Escape, none, .Escape); return }
+    if s.can_generate() { v.key(ch('g'), ctrl, .Generate) }
     v.key(.Up, none, Msg.Step { by: -1 })
     v.key(.Down, none, Msg.Step { by: 1 })
     v.key(.PageUp, none, Msg.Step { by: -10 })

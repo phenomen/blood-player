@@ -26,6 +26,8 @@ fn names(s: State) -> str {
             .Air { .. } => "air "
             .Fetch { name, .. } => if name.is_empty() { "nofetch " } else { "fetch " }
             .Copy { .. } => "copy "
+            .Song { .. } => "song "
+            .PasteLyrics => "paste "
         })
     }
     out

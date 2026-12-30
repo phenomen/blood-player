@@ -1,0 +1,110 @@
+namespace player
+
+test "the web build and stream clients cannot start a generation job" {
+    let s = State.new()
+    s.web = true
+    update(mut s, .Generate)
+    update(mut s, .SongAction)
+    assert !s.song.open && s.cmds.is_empty()
+    s.web = false
+    s.stream.role = .Client
+    update(mut s, .Generate)
+    assert !s.song.open && s.cmds.is_empty()
+}
+
+test "opening Generate only checks disk, a separate action downloads, and cancel waits for the worker" {
+    let s = State.new()
+    update(mut s, .Generate)
+    assert s.composing() && s.song.busy && s.cmds.len() == 1
+    assert s.cmds[0] is .Song { action: 0, .. }
+    s.on_song(1, "missing")
+    update(mut s, .Tags { text: "private prompt" })
+    update(mut s, .SongAction)
+    assert s.cmds[1] is .Song { action: 1, json, .. } && json.is_empty()
+    s.on_song(0, "35%")
+    update(mut s, .SongAction)
+    assert s.cmds[2] is .Song { action: 3, .. } && s.song.busy
+    s.on_song(1, "Cancelled.")
+    assert !s.song.ready && !s.song.busy
+    s.on_song(5, "engine missing")
+    update(mut s, .SongAction)
+    assert s.cmds[3] is .Song { action: 0, .. }
+}
+
+test "the YuE2 request keeps Unicode, quotes and line breaks and no draft is saved" {
+    let s = State.new()
+    update(mut s, .Generate)
+    s.on_song(2, "ready")
+    update(mut s, .Tags { text: " piano, \"warm\" " })
+    update(mut s, .Seconds { text: "47" })
+    update(mut s, .Bpm { text: "92" })
+    s.paste_lyrics("[Verse]\r\nÉté\n\n[Chorus]\n秋")
+    update(mut s, .SongAction)
+    assert s.cmds[1] is .Song { action: 2, .. }
+    if s.cmds[1] is .Song { json, .. } {
+        let r = std.json.decode<SongRequest>(json) catch { std.json.Bad { .. } => SongRequest { style: "", lyrics: "", duration: 0 } }
+        assert r.style == "piano, \"warm\", 92 BPM" && r.duration == 47
+        assert r.lyrics == "[Verse]\nÉté\n\n[Chorus]\n秋" && r.output_format == "wav16"
+    }
+    assert !s.to_saved().contains("piano")
+    update(mut s, .Focus { pane: 2 })
+    s.on_song(3, "/music/song.wav")
+    assert s.panes[2].tracks.is_empty() && s.play.gen == 0 && !s.song.open
+    update(mut s, .Generate)
+    update(mut s, .SongCopy)
+    assert s.cmds[2] is .Copy { text } && text == "/music/song.wav"
+    update(mut s, .SongAdd)
+    assert s.panes[2].tracks[0].src == "/music/song.wav" && !s.song.open
+}
+
+test "only valid timing and a prompt can start a render" {
+    let s = State.new()
+    update(mut s, .Generate)
+    s.on_song(2, "ready")
+    s.cmds = []
+    update(mut s, .SongAction)
+    assert s.song.error
+    s.song.tags = "brass"
+    for bpm in ["", "3a", "29", "301"] {
+        s.song.bpm = bpm.clone()
+        update(mut s, .SongAction)
+        assert s.song.error && !s.song.busy
+    }
+    s.song.bpm = "130"
+    for seconds in ["-1", "9", "361"] {
+        s.song.seconds = seconds.clone()
+        update(mut s, .SongAction)
+        assert s.song.error && !s.song.busy
+    }
+    assert s.cmds.is_empty()
+    s.song.seconds = "10"
+    update(mut s, .SongAction)
+    assert s.cmds[0] is .Song { action: 2, json, .. } && json.contains("[Instrumental]")
+}
+
+test "the lyrics editor receives Enter, Space, navigation, undo and paste in a minimum window" {
+    let s = State.new()
+    s.w = 280.0
+    s.h = 186.0
+    let scene = ui.Scene.open<Msg>(1024, s.w, s.h)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let root = ui.Id.root().child("app")
+    let tab = scene.rect_of(root.child("tabs").child("generate")) ?? ui.Rect.zero()
+    assert tab.x >= 200.0 && tab.x + tab.w <= s.w
+    let events: Vec<ui.Input> = [
+        .Down { x: tab.x + 8.0, y: tab.y + 7.0 }, .Up { x: tab.x + 8.0, y: tab.y + 7.0 }
+        .Focus { id: root.child("song").child("words").child("lyrics") }
+        .Commit { text: "one" }, .Key { key: .Enter }, .Commit { text: "two" }, .Key { key: .Space }
+        .Commit { text: "abc" }, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } }
+        .Key { key: .Up }, .Key { key: .Home }, .Key { key: .Char { ch: 'v' }, mods: ui.Mods { cmd: true } }
+    ]
+    for e in move events {
+        scene.input_with(mut s, e, draw, { mut s, move m, move c => handle(mut s, move m, mut c); c })
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    }
+    assert s.song.open && s.song.lyrics.value == "one\ntwo " && s.song.lyrics.selection.caret == 0
+    assert s.cmds.len() == 2 && s.cmds[1] is .PasteLyrics
+    let foot = scene.rect_of(root.child("foot")) ?? ui.Rect.zero()
+    assert foot.y + foot.h == s.h
+}

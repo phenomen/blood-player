@@ -5,11 +5,13 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -115,6 +117,7 @@ bool bp_http_run(const bp_http_req *r, char *err, size_t cap) {
     curl_easy_setopt(c, CURLOPT_URL, r->url);
     curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "http,https");
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(c, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L);
     curl_easy_setopt(c, CURLOPT_USERAGENT, "BloodPlayer/0.1");
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 10L);
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1L);
@@ -400,4 +403,46 @@ uint64_t bp_random(void) {
     uint64_t v = 0u;
     if (getentropy(&v, sizeof v) != 0) v = (uint64_t)time(NULL) * 2654435761u ^ (uint64_t)getpid();
     return v;
+}
+
+// Song data belongs to the user, outside both the installation and the stream cache.
+bool bp_song_paths(char *engine, char *models, char *songs, size_t cap) {
+    const char *home = getenv("HOME"), *data = getenv("XDG_DATA_HOME");
+    if (!home || *home != '/') return false;
+    int n = data && *data == '/' ? snprintf(models, cap, "%s/blood-player/models", data)
+                                : snprintf(models, cap, "%s/.local/share/blood-player/models", home);
+    if (n < 0 || (size_t)n >= cap) return false;
+    n = snprintf(songs, cap, "%s/Music/Blood Player", home);
+    if (n < 0 || (size_t)n >= cap) return false;
+    ssize_t end = readlink("/proc/self/exe", engine, cap);
+    if (end <= 0 || (size_t)end >= cap) return false;
+    engine[end] = 0;
+    char *file = strrchr(engine, '/');
+    if (!file || (size_t)(file - engine) + sizeof "/yue-synth" > cap) return false;
+    strcpy(file, "/yue-synth");
+    return true;
+}
+
+bool bp_synth(char *engine, char *model, char *vae, char *request, char *wav, atomic_bool *cancel) {
+    char *args[] = { engine, "--model", model, "--vae", vae, "--request", request, "--out", wav, NULL };
+    pid_t pid;
+    // ggml searches the working directory for optional backends. Never use the launcher's cwd.
+    posix_spawn_file_actions_t actions;
+    if (posix_spawn_file_actions_init(&actions)) return false;
+    int err = posix_spawn_file_actions_addchdir_np(&actions, "/");
+    if (!err) err = posix_spawn(&pid, engine, &actions, NULL, args, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    if (err) return false;
+    for (;;) {
+        int status = 0;
+        pid_t got = waitpid(pid, &status, WNOHANG);
+        if (got == pid) return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        if (got < 0 && errno != EINTR) return false;
+        if (atomic_load(cancel)) {
+            kill(pid, SIGKILL);
+            while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+            return false;
+        }
+        bp_nap(100);
+    }
 }

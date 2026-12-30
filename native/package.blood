@@ -10,7 +10,7 @@ Package {
     ffi: .Some { value: Ffi {
         symbols: ["bp_*", "blood_ui_drop_*"]
         common: Link {
-            c_sources: ["c/common.c", "c/net.c", "c/files.c", "c/audio.c", "c/share.c", "c/keep.c", "c/miniaudio_impl.c"
+            c_sources: ["c/common.c", "c/song.c", "c/net.c", "c/files.c", "c/audio.c", "c/share.c", "c/keep.c", "c/miniaudio_impl.c"
                 "vendor/miniupnpc/addr_is_reserved.c", "vendor/miniupnpc/connecthostport.c", "vendor/miniupnpc/igd_desc_parse.c", "vendor/miniupnpc/minisoap.c", "vendor/miniupnpc/minissdpc.c", "vendor/miniupnpc/miniupnpc.c", "vendor/miniupnpc/miniwget.c"
                 "vendor/miniupnpc/minixml.c", "vendor/miniupnpc/portlistingparse.c", "vendor/miniupnpc/receivedata.c", "vendor/miniupnpc/upnpcommands.c", "vendor/miniupnpc/upnpdev.c", "vendor/miniupnpc/upnperrors.c", "vendor/miniupnpc/upnpreplyparse.c"]
             include_dirs: ["c"]
@@ -19,7 +19,7 @@ Package {
         linux: Link {
             c_sources: ["c/os_linux.c"]
             c_flags: ["-I/usr/include/dbus-1.0", "-I/usr/lib/dbus-1.0/include", "-I/usr/lib/x86_64-linux-gnu/dbus-1.0/include"]
-            libs: ["curl", "dbus-1", "m", "pthread", "dl"]
+            libs: ["crypto", "curl", "dbus-1", "m", "pthread", "dl"]
         }
         windows: Link {
             c_sources: ["c/os_win.c"]
