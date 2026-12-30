@@ -205,6 +205,8 @@ const isInputElement = node => !!node && (typeof HTMLInputElement !== 'undefined
 const isEditableTarget = node => isInputElement(node) || (!!node && (node.tagName === 'TEXTAREA' || !!node.isContentEditable))
 const isTextTarget = node => isEditableTarget(node) || (!!node && node.tagName === 'SELECT')
 const isNodeComposing = node => typeof node?.isComposing === 'function' && !!node.isComposing()
+const mappedKey = (e, mapKey) => e.defaultPrevented || e.isComposing || e.keyCode === 229 || isNodeComposing(e.target)
+  ? null : mapKey?.(e, isTextTarget(e.target))
 const isFocusVisible = node => {
   if (typeof node?.matches !== 'function') return false
   try { return !!node.matches(':focus-visible') } catch { return false }
@@ -589,7 +591,7 @@ export function semantics(
     if (emitClear) action(focus, 0n)
   }
   const onKeyDown = e => {
-    const mapped = !e.defaultPrevented && !e.isComposing && e.keyCode !== 229 && !isNodeComposing(e.target) ? mapKey?.(e, isTextTarget(e.target)) : null
+    const mapped = mappedKey(e, mapKey)
     if (mapped) {
       noteTab(false)
       e.preventDefault()
@@ -1317,8 +1319,9 @@ export async function start(opts = {}) {
     const inSurface = node => !!node && (surface.contains(node) || access.contains(node) || accessOverlay.contains(node))
     listen(window, 'keydown', e => {
       if (tornDown || ui.dead) return
-      const mapped = !e.defaultPrevented && !e.isComposing ? opts?.mapKey?.(e, isTextTarget(e.target)) : null
+      const mapped = mappedKey(e, opts?.mapKey)
       if (mapped) {
+        sync?.noteTab(false)
         e.preventDefault()
         lastInputWasPointer = false
         send(ev.key, mapped[0], mapped[1])

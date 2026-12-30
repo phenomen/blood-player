@@ -29,7 +29,7 @@ const audio = createAudio({
 
 function room(n) {
   if (n > scratch.cap) {
-    if (scratch.ptr) raw.e.blood_free(scratch.ptr, scratch.cap)
+    if (scratch.ptr) raw.callExport(() => raw.e.blood_free(scratch.ptr, scratch.cap))
     scratch = { ptr: 0, cap: 0 }
     const cap = Math.max(n, 65536)
     scratch = { ptr: raw.alloc(cap), cap }
@@ -40,15 +40,16 @@ const give = (data, fn) => raw.guard(() => {
   const bytes = typeof data === 'string' ? encoder.encode(data) : data
   const ptr = room(Math.max(bytes.length, 1))
   new Uint8Array(raw.e.memory.buffer, ptr, bytes.length).set(bytes)
-  return fn(ptr, bytes.length)
+  return raw.callExport(() => fn(ptr, bytes.length))
 })
 const tell = (kind, data) => give(data, (p, n) => raw.e.player_text(raw.handle, kind, p, n))
 const say = text => { tell(2, text); wake() }
 function take(kind) {
   return raw.guard(() => {
     room(1)
-    let n = raw.e.player_take(raw.handle, kind, scratch.ptr, scratch.cap) >>> 0
-    if (n > scratch.cap) { room(n); n = raw.e.player_take(raw.handle, kind, scratch.ptr, scratch.cap) >>> 0 }
+    const read = () => raw.callExport(() => raw.e.player_take(raw.handle, kind, scratch.ptr, scratch.cap)) >>> 0
+    let n = read()
+    if (n > scratch.cap) { room(n); n = read() }
     return n ? decoder.decode(new Uint8Array(raw.e.memory.buffer, scratch.ptr, n)) : ''
   })
 }
@@ -119,8 +120,8 @@ function tick() {
   const more = raw.guard(() => {
     wave ||= raw.alloc(4096 * 4)
     if (data) new Float32Array(raw.e.memory.buffer, wave, 4096).set(data)
-    return raw.e.player_audio(raw.handle, BigInt(Math.round(performance.now())), BigInt(s.gen), BigInt(s.pos), s.waiting ? 1 : 0,
-      BigInt(s.seekDone), BigInt(s.ended), BigInt(s.failed), s.rate, wave, data ? 4096 : 0)
+    return raw.callExport(() => raw.e.player_audio(raw.handle, BigInt(Math.round(performance.now())), BigInt(s.gen), BigInt(s.pos), s.waiting ? 1 : 0,
+      BigInt(s.seekDone), BigInt(s.ended), BigInt(s.failed), s.rate, wave, data ? 4096 : 0))
   })
   run()
   if (more) send()
@@ -152,7 +153,7 @@ function mapKey(e, inText) {
   return null
 }
 const place = e => { const b = surface.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top] }
-const hover = (x, y) => raw.e.player_hover(raw.handle, x, y)
+const hover = (x, y) => raw.callExport(() => raw.e.player_hover(raw.handle, x, y))
 const hasFiles = e => [...(e.dataTransfer?.types ?? [])].includes('Files')
 addEventListener('dragover', e => {
   if (!hasFiles(e)) return
