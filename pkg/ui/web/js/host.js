@@ -204,6 +204,11 @@ const clampI32 = v => v > 0x7fffffff ? 0x7fffffff : v < -0x80000000 ? -0x8000000
 const isInputElement = node => !!node && (typeof HTMLInputElement !== 'undefined' ? node instanceof HTMLInputElement : node.tagName === 'INPUT')
 const isEditableTarget = node => isInputElement(node) || (!!node && (node.tagName === 'TEXTAREA' || !!node.isContentEditable))
 const isTextTarget = node => isEditableTarget(node) || (!!node && node.tagName === 'SELECT')
+const isNodeComposing = node => typeof node?.isComposing === 'function' && !!node.isComposing()
+const isFocusVisible = node => {
+  if (typeof node?.matches !== 'function') return false
+  try { return !!node.matches(':focus-visible') } catch { return false }
+}
 const INTERACTIVE_SELECTOR = 'a,button,summary,details,input,textarea,select,[contenteditable]:not([contenteditable="false"]),[tabindex]:not([tabindex="-1"])'
 const INTERACTIVE_TAGS = new Set(['A', 'BUTTON', 'SUMMARY', 'DETAILS', 'INPUT', 'TEXTAREA', 'SELECT'])
 const isInteractiveOutside = node => {
@@ -310,7 +315,9 @@ const keyCode = key => key === 'Enter' ? 13
 // (`#access-overlay`) containers. Pointer hits are resolved inside Window.input, even when
 // controls cross in the middle of a spring.
 // `mapKey` (blood-player addition) turns a DOM key event into `[mods, code]`, or null to use the default handling.
-export function semantics(access, accessOverlay, send, commit, getPointerMode = null, mapKey = null) {
+export function semantics(
+  access, accessOverlay, send, commit, getPointerMode = null, onUserFocus = null, mapKey = null,
+) {
   const containers = accessOverlay ? [access, accessOverlay] : [access]
   const nodes = new Map()
   const pendingMoves = new Map()
@@ -318,6 +325,47 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
   const parked = new Set()
   let syncing = false, destroyed = false, lastFocus = 0n, syncedFocus = 0n, blurring = null
   let lastSyncOwned = false, hadExternalBlur = false
+  let focusVisibleSupported = false, unverifiedPointerFocus = null
+  const focusEl = (el, pointerMode = !!(getPointerMode && getPointerMode())) => {
+    if (!el || typeof el.focus !== 'function') return
+    if (!pointerMode) {
+      unverifiedPointerFocus = null
+      el.focus({ preventScroll: true })
+      return
+    }
+    const wasActive = typeof document !== 'undefined' && document.activeElement === el
+    let probing = !focusVisibleSupported
+    try {
+      el.focus(focusVisibleSupported
+        ? { preventScroll: true, focusVisible: false }
+        : {
+          preventScroll: true,
+          get focusVisible() { if (probing) focusVisibleSupported = true; return false },
+        })
+    } finally {
+      probing = false
+    }
+    // Browsers without FocusOptions.focusVisible ignore it, and Chromium skips updating
+    // :focus-visible when focus() targets the already-active element.
+    const stale = !focusVisibleSupported || (wasActive && isFocusVisible(el))
+    unverifiedPointerFocus = stale ? el : null
+  }
+  let pendingTab = null, pendingTabTimer = null
+  const noteTab = evOrOn => {
+    if (pendingTabTimer !== null && typeof clearTimeout === 'function') {
+      clearTimeout(pendingTabTimer)
+      pendingTabTimer = null
+    }
+    pendingTab = (evOrOn && !destroyed) ? evOrOn : null
+    // Sequential focus navigation runs as the keydown default action (after microtasks,
+    // before the next task), so expire an unconsumed Tab on a 0 ms timer.
+    if (pendingTab && typeof setTimeout === 'function') {
+      pendingTabTimer = setTimeout(() => {
+        pendingTabTimer = null
+        pendingTab = null
+      }, 0)
+    }
+  }
   let modalOpen = false, modalReturnId = 0n, modalReturnEl = null
   let prevAccessInert = false, prevAccessAriaHidden = null
   let prevOverlayRole = null, prevOverlayAriaModal = null, prevOverlayTabIndex = null, prevOverlayAriaLabel = null
@@ -373,6 +421,7 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
     parked.delete(id)
     pendingMoves.delete(id)
     clearBlurDrop(b)
+    if (unverifiedPointerFocus === b) unverifiedPointerFocus = null
     if (nodes.get(id) === b) nodes.delete(id)
     b.remove()
   }
@@ -413,7 +462,7 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
     if (shouldClear) action(focus, 0n)
   }
 
-  function insertPreservingFocus(b, host, ref) {
+  function insertPreservingFocus(b, host, ref, pointerMode) {
     const wasFocused = document.activeElement === b
     let saved = null, savedScroll = null
     if (wasFocused) {
@@ -426,7 +475,7 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
     try {
       host.insertBefore(b, ref)
       if (wasFocused) {
-        b.focus({ preventScroll: true })
+        focusEl(b, pointerMode)
         if (saved) b.setSelectionRange(saved.start, saved.end, saved.dir)
         if (savedScroll !== null) b.scrollLeft = savedScroll
       }
@@ -487,6 +536,9 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
     b.dataset.id = id.toString(16).padStart(16, '0')
     b.onfocus = () => {
       if (syncing) return
+      const fromTab = !!pendingTab
+        && !(typeof pendingTab === 'object' && pendingTab.defaultPrevented)
+      noteTab(false)
       hadExternalBlur = false
       clearBlurDrop(b)
       for (const pid of [...parked]) {
@@ -494,11 +546,23 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
         const pb = nodes.get(pid)
         if (pb && !pb.isComposing?.()) dropNode(pid, pb)
       }
-      setClass('pointer-focus', !!(getPointerMode && getPointerMode()))
+      const preValue = input ? b.value : ''
+      const preSelectedAll = input && preValue.length > 0
+        && b.selectionStart === 0 && b.selectionEnd === preValue.length
+      const ambiguous = !fromTab && unverifiedPointerFocus === b
+      if (fromTab || unverifiedPointerFocus !== b) unverifiedPointerFocus = null
+      const focusMode = onUserFocus ? onUserFocus(b, input, fromTab, ambiguous) : null
+      const pointerMode = focusMode
+        ? focusMode.pointerMode
+        : !!(getPointerMode && getPointerMode())
+      const postBlur = !!(focusMode && focusMode.postBlur)
+      setClass('pointer-focus', pointerMode)
       action(focus, id)
-      if (input && !b.readOnly) {
+      if (input && !destroyed && nodes.get(id) === b && !b.readOnly && !b.isComposing?.()) {
         const end = encoder.encode(b.value).length
-        commit(id, EDIT_OP.select, end, end, '', b.syncEditor.rev())
+        const selectAll = (!pointerMode || postBlur)
+          && (fromTab || (preSelectedAll && b.value === preValue))
+        commit(id, EDIT_OP.select, selectAll ? 0 : end, end, '', b.syncEditor.rev())
       }
     }
     if (!input) b.onclick = () => action(press, id)
@@ -509,6 +573,12 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
   const onFocusOut = e => {
     const target = e.target
     const dropId = target ? clearBlurDrop(target) : undefined
+    // Window blur keeps activeElement === target; in-page blur (e.g. clicking a div) moves it.
+    const leftTarget = !!e.relatedTarget
+      || (typeof document !== 'undefined' && document.activeElement !== target)
+    if (!syncing && leftTarget && target === unverifiedPointerFocus) {
+      unverifiedPointerFocus = null
+    }
     if (!syncing && !inAccess(e.relatedTarget) && e.relatedTarget !== access.parentNode) {
       hadExternalBlur = true
     }
@@ -519,30 +589,46 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
     if (emitClear) action(focus, 0n)
   }
   const onKeyDown = e => {
-    const mapped = !e.defaultPrevented && !e.isComposing && !e.target.isComposing?.() ? mapKey?.(e, isTextTarget(e.target)) : null
+    const mapped = !e.defaultPrevented && !e.isComposing && e.keyCode !== 229 && !isNodeComposing(e.target) ? mapKey?.(e, isTextTarget(e.target)) : null
     if (mapped) {
+      noteTab(false)
       e.preventDefault()
       setClass('pointer-focus', false)
       send(ev.key, mapped[0], mapped[1])
       return
     }
-    if (e.defaultPrevented || e.metaKey || e.altKey || e.ctrlKey || e.isComposing) return
+    if (e.defaultPrevented || e.metaKey || e.altKey || e.ctrlKey || e.isComposing) {
+      noteTab(false)
+      return
+    }
     const wasPointer = !!(getPointerMode && getPointerMode())
     if (isTextTarget(e.target)) {
-      if (e.target.isComposing?.()) return
-      if (e.key === 'Escape' && isEditableTarget(e.target) && inAccess(e.target)) {
+      if (isNodeComposing(e.target) || e.keyCode === 229) {
+        noteTab(false)
+        return
+      }
+      const forward = inAccess(e.target) && (
+        (e.key === 'Escape' && isEditableTarget(e.target)) ||
+        (e.key === 'Enter' && isInputElement(e.target))
+      )
+      if (forward) {
+        noteTab(false)
         e.preventDefault()
         setClass('pointer-focus', false)
-        if (!e.repeat) send(ev.key, e.shiftKey ? 2 : 0, 27)
+        if (!e.repeat) send(ev.key, e.shiftKey ? 2 : 0, keyCode(e.key))
         else if (wasPointer) send(ev.key, 0, 0)
         return
       }
       if (e.key === 'Tab') {
         setClass('pointer-focus', false)
+        noteTab(e)
         if (wasPointer) send(ev.key, 0, 0)
+      } else {
+        noteTab(false)
       }
       return
     }
+    noteTab(e.key === 'Tab' && e.keyCode !== 229 ? e : false)
     const code = keyCode(e.key)
     if (code || isNavKey(e.key)) setClass('pointer-focus', false)
     if (!code) {
@@ -612,6 +698,10 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
         const readOnly = !!(c.flags & A11Y_FLAG.readOnly)
         if (input) {
           if (b.readOnly !== readOnly) b.readOnly = readOnly
+          // Match View.field: empty editable fields show their label as hint;
+          // read-only fields stay blank. A11yNode carries field_label only.
+          const placeholder = readOnly ? '' : (c.name ?? '')
+          if (b.placeholder !== placeholder) b.placeholder = placeholder
         }
         // Painted controls can carry their only spoken label in View.describe.
         const name = c.name || (input ? '' : c.value)
@@ -657,7 +747,7 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
           pendingMoves.set(c.id, { host, idx })
         } else {
           pendingMoves.delete(c.id)
-          insertPreservingFocus(b, host, ref === b ? b.nextSibling : ref)
+          insertPreservingFocus(b, host, ref === b ? b.nextSibling : ref, pointerFocus)
         }
       }
       for (const [id, b] of nodes) {
@@ -746,7 +836,7 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
         if (!el || typeof el.focus !== 'function') return
         el.setReparenting?.(true)
         try {
-          el.focus({ preventScroll: true })
+          focusEl(el, pointerFocus)
         } finally {
           el.setReparenting?.(false)
         }
@@ -768,7 +858,7 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
       }
       if (pointerDown) {
         if (targetUsable) {
-          target.focus({ preventScroll: true })
+          focusEl(target, true)
           syncedFocus = nextFocus
         } else if (modalJustOpened && activeWasInBase) {
           focusOverlayFallback()
@@ -802,8 +892,12 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
     if (clearedParkedFocus && !destroyed && !syncing) action(focus, 0n)
     else if (restoredFocusId !== 0n && !destroyed && !syncing) action(focus, restoredFocusId)
   }
+  sync.noteTab = noteTab
+  sync.focusEl = focusEl
   sync.destroy = () => {
     destroyed = true
+    unverifiedPointerFocus = null
+    noteTab(false)
     restoreModalAttrs()
     lastSyncOwned = false
     hadExternalBlur = false
@@ -882,7 +976,9 @@ export async function start(opts = {}) {
   let width = 0, height = fixedHeight || posFinite(surface.clientHeight) || 134
   let scale = 1, serial = 0, sendSeq = 0, raf = 0, timer = 0, pointer = null, pointerCaptured = false
   let detachWindowPointer = null, observer = null, sync = null, tornDown = false
-  let lastInputWasPointer = false, lastFrame = null, lastStepNow = 0
+  let lastInputWasPointer = false, bloodPointerMode = false
+  let blurredSinceInput = false, syncKeyModeOnFocus = false
+  let lastFrame = null, lastStepNow = 0
   let showShapes = el('back-toggle')?.checked !== false, showLabels = el('labels-toggle')?.checked !== false, lastInterleaved = false
   function applyShapesVis() {
     const vis = showShapes ? 'visible' : 'hidden'
@@ -976,15 +1072,32 @@ export async function start(opts = {}) {
   }
 
   function send(type = 0, mods = 0, a = 0, b = 0, now = performance.now()) {
+    const syncFocusKeyMode = syncKeyModeOnFocus
+    syncKeyModeOnFocus = false
     if (tornDown || ui.dead) return null
     const mySeq = ++sendSeq
     let frame
     lastFrame = null
     lastInterleaved = false
     try {
-      if (type === ev.key) lastInputWasPointer = false
+      let preQuit = false
+      if (type === ev.down) {
+        bloodPointerMode = true
+        blurredSinceInput = false
+      } else if (type === ev.key) {
+        lastInputWasPointer = false
+        bloodPointerMode = false
+        blurredSinceInput = false
+      } else if (type === ev.access && mods === focus && syncFocusKeyMode && bloodPointerMode
+          && (a !== 0 || b !== 0)) {
+        // Post-blur keyboard focus (such as address-bar Tab with no keydown) drops JS
+        // pointer mode inside onfocus; sync Blood's last_was_pointer before focusing.
+        bloodPointerMode = false
+        frame = ui.step(now, ev.key, 0, 0, 0)
+        preQuit = !!frame.quit
+      }
       lastStepNow = now
-      frame = ui.step(now, type, mods, a, b)
+      if (!preQuit) frame = ui.step(now, type, mods, a, b)
       if (frame.quit) {
         setText('status', 'Closed')
         setText('counter', `${++serial} · closed`)
@@ -1095,6 +1208,16 @@ export async function start(opts = {}) {
         cleanups.push(() => c.classList.remove('notranslate'))
       }
     }
+    const resolveFocusMode = (node, input, fromTab, ambiguous = false) => {
+      const postBlur = blurredSinceInput
+      blurredSinceInput = false
+      if (postBlur && lastInputWasPointer
+          && (fromTab || (!input && !ambiguous && isFocusVisible(node)))) {
+        lastInputWasPointer = false
+        syncKeyModeOnFocus = bloodPointerMode
+      }
+      return { pointerMode: lastInputWasPointer, postBlur }
+    }
     sync = semantics(access, accessOverlay, send, (id, op, anchor, caret, text, basis) => {
       if (tornDown || ui.dead) return false
       lastFrame = null
@@ -1107,7 +1230,7 @@ export async function start(opts = {}) {
         failRuntime(err)
         return false
       }
-    }, () => lastInputWasPointer, opts?.mapKey)
+    }, () => lastInputWasPointer, resolveFocusMode, opts?.mapKey)
     setText('status', `Blood / Wasm / ${kind}`)
     setText('renderer', kind === 'WebGPU' ? 'WebGPU uses the shared WGSL shader' : 'Canvas 2D draws the shapes here')
     const onPointerUp = e => {
@@ -1120,9 +1243,18 @@ export async function start(opts = {}) {
       releasePointer()
       send(ev.cancel)
     }
+    // Clear post-blur and pending-Tab state on any pointerdown (including outside #surface)
+    // without forwarding external clicks to Blood.
+    listen(window, 'pointerdown', () => {
+      if (tornDown) return
+      blurredSinceInput = false
+      sync?.noteTab(false)
+    }, { capture: true })
     listen(surface, 'pointerdown', e => {
       if (tornDown) return
       lastInputWasPointer = true
+      blurredSinceInput = false
+      sync?.noteTab(false)
       access.classList.add('pointer-focus')
       accessOverlay.classList.add('pointer-focus')
       if (pointer !== null || e.button !== 0 || !e.isPrimary) return
@@ -1155,7 +1287,7 @@ export async function start(opts = {}) {
       if (frame && !tornDown && !access.contains(e.target) && !accessOverlay.contains(e.target)
           && (!frame.focus || (!access.contains(document.activeElement) && !accessOverlay.contains(document.activeElement)))
           && document.activeElement !== surface) {
-        surface.focus?.({ preventScroll: true })
+        sync?.focusEl(surface, true)
       }
     })
     listen(surface, 'pointermove', e => {
@@ -1193,10 +1325,14 @@ export async function start(opts = {}) {
         return
       }
       const noMod = !e.metaKey && !e.ctrlKey && !e.altKey
+      const isTab = noMod && !e.isComposing && !e.defaultPrevented && e.key === 'Tab'
+        && e.keyCode !== 229 && !isNodeComposing(e.target)
+      sync?.noteTab(isTab ? e : false)
       let needKeyModeSync = false
       if (noMod && !e.isComposing && !e.defaultPrevented && (e.key === 'Tab' || (!isTextTarget(e.target) && isNavKey(e.key)))) {
-        needKeyModeSync = lastInputWasPointer
+        needKeyModeSync = lastInputWasPointer || bloodPointerMode
         lastInputWasPointer = false
+        blurredSinceInput = false
         access.classList.remove('pointer-focus')
         accessOverlay.classList.remove('pointer-focus')
       }
@@ -1244,7 +1380,12 @@ export async function start(opts = {}) {
         syncKeyMode()
       }
     })
-    listen(window, 'blur', () => { releasePointer(); send(ev.cancel) })
+    listen(window, 'blur', () => {
+      sync?.noteTab(false)
+      releasePointer()
+      send(ev.cancel)
+      blurredSinceInput = true
+    })
     observer = new ResizeObserver(resize)
     observer.observe(surface)
     listen(window, 'resize', resize)

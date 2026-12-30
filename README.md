@@ -114,7 +114,7 @@ and the player goes on to the next track. A Jellyfin server converts what the pl
 
 ## Build
 
-Needs Linux with Blood 0.0.24 in `~/.blood`, Clang 19 or newer (the web build needs LLVM 21 or newer), and the
+Needs Linux with Blood 0.0.28 in `~/.blood`, Clang 19 or newer (the web build needs LLVM 21 or newer), and the
 development files for wayland, xkbcommon, xcb, freetype, harfbuzz, fontconfig, dbus, libcurl and OpenSSL.
 
 ```sh
