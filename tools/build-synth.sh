@@ -3,10 +3,13 @@
 set -eu
 cd "$(dirname "$0")/.."
 rev=6958f1ed508d9742451ae5e8a9ae75387ab5a8d5
-src=".deps/yue2-$rev"
 case "$(uname -s)" in
-    Linux) dest=dist/linux; exe=yue-synth;;
-    MINGW*|MSYS*) dest=dist/windows; exe=yue-synth.exe;;
+    Linux) dest=dist/linux; exe=yue-synth; src=".deps/yue2-$rev";;
+    MINGW*|MSYS*)
+        dest=dist/windows; exe=yue-synth.exe
+        # Leave room for MSBuild's nested Vulkan shader tracking files under MAX_PATH.
+        src=".deps/yue2-$(printf '%.10s' "$rev")"
+        ;;
     *) echo "Build yue-synth on Linux or Windows." >&2; exit 1;;
 esac
 mkdir -p "$dest"
