@@ -107,6 +107,18 @@ jobs:
       - uses: humbletim/install-vulkan-sdk@v1.2
         with:
           version: 1.4.309.0
+      # ggml needs the SPIRV-Headers CMake package, which the Windows SDK omits.
+      - uses: actions/checkout@v7
+        with:
+          repository: KhronosGroup/SPIRV-Headers
+          ref: 09913f088a1197aba4aefd300a876b2ebbaa3391 # vulkan-sdk-1.4.309.0
+          path: .deps/SPIRV-Headers
+          persist-credentials: false
+      - name: Install SPIRV-Headers into the Vulkan SDK
+        shell: bash
+        run: |
+          cmake -S .deps/SPIRV-Headers -B .deps/spirv-build -DSPIRV_HEADERS_ENABLE_TESTS=OFF
+          cmake --install .deps/spirv-build --prefix "$VULKAN_SDK"
       - name: Build YuE2 with MSVC
         shell: bash
         run: tools/build-synth.sh -DGGML_VULKAN=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
