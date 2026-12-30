@@ -48,7 +48,7 @@ Packages with the generator include its notices in `yue-synth-LICENSE.txt`.
 
 ## Player
 
-- [Blood](https://github.com/anomalyco/blood/tree/v0.0.24) and its UI toolkit by Anomaly (MIT).
+- [Blood](https://github.com/anomalyco/blood/tree/v0.0.28) and its UI toolkit by Anomaly (MIT).
   [Vendored changes](https://github.com/phenomen/blood-player/blob/main/pkg/VENDORED.md).
 - [Geist Mono](https://github.com/vercel/geist-font) by the Geist Project Authors (SIL OFL 1.1).
 - Desktop audio uses [miniaudio](https://github.com/mackron/miniaudio) by David Reid and

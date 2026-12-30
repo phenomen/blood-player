@@ -139,12 +139,12 @@ priv fn remember_layout_source(mut saved: MemoLayout, src: LayoutSource, d: Decl
         let pr = ui.nonneg_f32(pad.right)
         let pb = ui.nonneg_f32(pad.bottom)
         if !is_exact_64(r.x) || !is_exact_64(r.w) || !is_exact_64(l.nat[i].w)
-            || !is_exact_64(pl) || !is_exact_64(pr) || !is_exact_64(gap)
+            || !is_exact_64(pl) || !is_exact_64(pr) || !is_exact_64(gap) || !is_exact_64(bw)
             || ((d.kind[i] is ui.engine.Kind.Row { align: _ }) && !(d.justify[i] is ui.Justify.Start))
             || (d.kind[i] is ui.engine.Kind.Grid { at: _, cols: _ }) {
             ex = false
         } else {
-            let bound_x = std.f32.abs(r.x) + std.f32.abs(r.w) + pl + gap
+            let bound_x = std.f32.abs(r.x) + std.f32.abs(r.w) + pl + bw + gap
             if bound_x > EXACT_LIMIT { ex = false } else if bound_x > mx { mx = bound_x }
         }
         if !is_exact_64(r.y) || !is_exact_64(r.h) || !is_exact_64(l.nat[i].h)
@@ -164,10 +164,6 @@ priv fn remember_layout_source(mut saved: MemoLayout, src: LayoutSource, d: Decl
     saved.max_abs_x = mx
     saved.max_abs_y = my
     set_layout_source(mut saved, src)
-}
-
-fn remember_layout(mut saved: MemoLayout, host: ui.engine.HostText, d: Decl, run: MemoRun, l: Laid) {
-    remember_layout_source(mut saved, .Host(host), d, run, l)
 }
 
 @budget(max_heap_allocs: 0)
@@ -325,6 +321,8 @@ priv fn solve_regions_source<Msg, T: TextSystem>(mut m: MemoBook<Msg>, src: Layo
     else {
         if first < d.len() { m.spans.push(LayoutSpan { first, end: d.len() }) }
         l.cell_medium = detect_cell_medium(text)
+        l.viewport_w = ui.nonneg_f32(vw)
+        l.viewport_h = ui.nonneg_f32(vh)
         place_spans(mut m, d, vw, vh, text, mut l)
     }
     for run in m.runs {

@@ -5,7 +5,4 @@
 Package {
     name: "abi"
     caps: []
-    batches: [
-        Batch { name: "abi", include: ["pkg/abi/*.blood"] }
-    ]
 }

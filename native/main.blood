@@ -213,7 +213,7 @@ pub fn main() -> u8 needs { std.sys.Env } {
             mut s,
             { s, mut sh =>
                 sh.window_with(ui.app.MAIN, title(s), ui.app.WindowSpec {
-                    kind: .Standard { initial_size: ui.app.Size { w: 320.0, h: 320.0 }, min: .Some(ui.app.Size { w: 280.0, h: 186.0 }) }
+                    kind: .Standard { initial_size: ui.Size { w: 320.0, h: 320.0 }, min: .Some(ui.Size { w: 280.0, h: 186.0 }) }
                 })
                 if s.animating() { sh.frame() }
                 // Wakes the loop to try a lost host again.

@@ -143,7 +143,7 @@ fn State.lyric_key(mut s: State, key: ui.EditKey, ns: u64, w: f32) {
     match key {
         .SelectAll => s.song.lyrics.select_all()
         .Paste => s.cmds.push(.PasteLyrics)
-        .Copy | .Cut => if !sel.empty() {
+        .Copy | .Cut => if !sel.is_empty() {
             s.cmds.push(.Copy { text: s.song.lyrics.selected() })
             if key is .Cut { let _ = s.song.lyrics.cut() }
         }
@@ -157,11 +157,11 @@ fn State.lyric_key(mut s: State, key: ui.EditKey, ns: u64, w: f32) {
                 let rows = lyric_rows(text, w)
                 let row = rows[lyric_row(rows, sel.caret)]
                 at = if right { row.end } else { row.start }
-            } else if !extend && !sel.empty() { at = if right { sel.end() } else { sel.start() } }
+            } else if !extend && !sel.is_empty() { at = if right { sel.end() } else { sel.start() } }
             s.song.lyrics.select(if extend { sel.anchor } else { at }, at)
         }
         .Delete { unit, right } => {
-            if sel.empty() && unit is .Word {
+            if sel.is_empty() && unit is .Word {
                 let text = s.song.lyrics.value
                 let at = ui.edit_step(text, 0, text.len(), sel.caret, right, unit)
                 s.song.lyrics.select(sel.caret, at)
